@@ -174,3 +174,29 @@ form.checkout { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 24px; }
 
 .tall { height: 900px; margin-top: 40px; border-radius: 18px; background: linear-gradient(#fbf7f0, #e9d6bb); display: flex; align-items: flex-end; justify-content: center; padding-bottom: 24px; color: var(--muted); }
 footer { padding: 28px; text-align: center; color: var(--muted); border-top: 1px solid var(--line); }
+
+/* Narrow screens: the nav folds into a menu button, cards and forms stack. */
+.menu-btn { display: none; }
+@media (max-width: 640px) {
+  .topbar { flex-wrap: wrap; gap: 10px; padding: 10px 16px; }
+  .logo { font-size: 15px; }
+  .cart-pill { order: 2; }
+  .menu-btn { order: 3; display: inline-flex; flex-direction: column; justify-content: center; gap: 4px; width: 44px; height: 40px; padding: 0 11px; border: 1px solid rgba(255, 255, 255, .25); border-radius: 8px; background: none; cursor: pointer; }
+  .menu-btn span { display: block; height: 2px; border-radius: 1px; background: #fff; transition: transform .2s, opacity .2s; }
+  .topbar.menu-open .menu-btn span:nth-child(1) { transform: translateY(6px) rotate(45deg); }
+  .topbar.menu-open .menu-btn span:nth-child(2) { opacity: 0; }
+  .topbar.menu-open .menu-btn span:nth-child(3) { transform: translateY(-6px) rotate(-45deg); }
+  .nav { order: 4; display: none; flex-basis: 100%; flex-direction: column; gap: 2px; padding: 6px 0 4px; border-top: 1px solid rgba(255, 255, 255, .15); }
+  .topbar.menu-open .nav { display: flex; }
+  .nav a { padding: 10px 8px; }
+  .dropdown { position: static; min-width: 0; padding: 0 0 0 14px; background: none; box-shadow: none; opacity: 1; visibility: visible; transform: none; }
+  .dropdown a { color: #eadfcf; }
+  .wrap { padding: 20px 16px; }
+  .hero { grid-template-columns: 1fr; padding: 24px; gap: 16px; }
+  .hero h1 { font-size: 30px; }
+  .hero img { max-width: 160px; height: auto; justify-self: start; }
+  .grid { grid-template-columns: 1fr; }
+  form.checkout { grid-template-columns: 1fr; }
+  .tabs { overflow-x: auto; }
+  .tall { height: 600px; }
+}

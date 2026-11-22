@@ -150,3 +150,15 @@
     setTimeout(function () { throw new Error("Demo crash: undefined is not a function"); }, 0);
   });
 })();
+
+// Menu button for narrow screens.
+(function () {
+  var btn = document.getElementById("menu-btn");
+  if (!btn) return;
+  btn.addEventListener("click", function () {
+    var bar = btn.closest(".topbar");
+    var open = !bar.classList.contains("menu-open");
+    bar.classList.toggle("menu-open", open);
+    btn.setAttribute("aria-expanded", String(open));
+  });
+})();
