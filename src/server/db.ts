@@ -103,6 +103,8 @@ export function schema(d: Dialect): string[] {
   return [
     sessions,
     "CREATE INDEX IF NOT EXISTS sessions_project_started ON sessions (project_id, started_at DESC, id DESC)",
+    // Retention looks up sessions by their last activity.
+    "CREATE INDEX IF NOT EXISTS sessions_project_ended ON sessions (project_id, ended_at)",
     pages,
     "CREATE INDEX IF NOT EXISTS session_pages_project_path ON session_pages (project_id, path, session_id)",
     "CREATE INDEX IF NOT EXISTS session_pages_project_host_path ON session_pages (project_id, host, path, session_id)",
@@ -171,11 +173,18 @@ export function withSchema(db: Db): Db {
     if (await needsProjects(db)) await db.batch(migrateToProjects(db.dialect));
     for (const sql of schema(db.dialect)) await db.run(sql);
   };
-  // Two processes creating the tables at once can make Postgres report a duplicate catalog entry;
-  // the second attempt then finds the tables and succeeds.
+  // Requests creating the tables at once can make Postgres report a duplicate catalog entry; a later
+  // attempt then finds what the others created. With several racing, one retry is not always enough.
   const ensure = async () => {
     if (done) return;
-    await create().catch(create);
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await create();
+        break;
+      } catch (err) {
+        if (attempt >= 4) throw err;
+      }
+    }
     done = true;
   };
   return {

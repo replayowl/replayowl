@@ -11,6 +11,7 @@
 import { MAX_USERS_PER_SESSION, batchDelta, deviceOf } from "../shared/analyze.ts";
 import type { ClickEvent, Device, IngestBatch, SessionSummary } from "../shared/protocol.ts";
 import { DEFAULT_PROJECT, type Db, type Dialect, type Param, type Statement } from "./db.ts";
+import type { RetentionCutoffs } from "./retention.ts";
 import { MAX_URL, encodeCursor, splitUrl, type SessionQuery } from "./search.ts";
 import { listAll, pool, type ObjectStorage } from "./storage.ts";
 
@@ -270,6 +271,35 @@ export class SessionStore {
   async part(sid: string, name: string): Promise<Uint8Array | null> {
     if (!ID_RE.test(sid) || !PART_RE.test(name)) return null;
     return this.storage.get("sessions/" + sid + "/parts/" + name);
+  }
+
+  private expiredWhere(c: RetentionCutoffs): { sql: string; params: Param[] } | null {
+    const or: string[] = [];
+    const params: Param[] = [this.project];
+    if (c.endedBefore !== undefined) {
+      or.push("ended_at < ?");
+      params.push(c.endedBefore);
+    }
+    if (c.startedBefore !== undefined) {
+      or.push("started_at < ?");
+      params.push(c.startedBefore);
+    }
+    return or.length ? { sql: `project_id = ? AND (${or.join(" OR ")})`, params } : null;
+  }
+
+  /** Ids of sessions that ended or started before the cutoffs (either one matches), oldest activity first. */
+  async expired(c: RetentionCutoffs, limit: number): Promise<string[]> {
+    const where = this.expiredWhere(c);
+    if (!where) return [];
+    const rows = await this.db.all<{ id: string }>(`SELECT id FROM sessions WHERE ${where.sql} ORDER BY ended_at, id LIMIT ?`, [...where.params, limit]);
+    return rows.map((r) => r.id);
+  }
+
+  async countExpired(c: RetentionCutoffs): Promise<number> {
+    const where = this.expiredWhere(c);
+    if (!where) return 0;
+    const rows = await this.db.all<{ n: number | string }>(`SELECT COUNT(*) AS n FROM sessions WHERE ${where.sql}`, where.params);
+    return Number(rows[0] && rows[0].n) || 0;
   }
 
   /**

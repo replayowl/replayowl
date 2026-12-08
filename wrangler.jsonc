@@ -20,7 +20,12 @@
     "S3_REGION": "auto",
     "S3_PREFIX": "",
     "S3_PATH_STYLE": "true"
+    // Optional automatic cleanup, in days (see "Data retention" in README.md):
+    // "RETENTION_INACTIVE_DAYS": "90",
+    // "RETENTION_MAX_AGE_DAYS": "365"
   },
+  // Runs the automatic cleanup; does nothing while no RETENTION_* variable is set.
+  "triggers": { "crons": ["*/15 * * * *"] },
   // Database, one of:
   // "d1_databases": [{ "binding": "DB", "database_name": "replayowl", "database_id": "<id from wrangler d1 create>" }],
   // "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "<id from wrangler hyperdrive create>" }],

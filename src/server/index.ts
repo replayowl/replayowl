@@ -1,6 +1,6 @@
 // Node server: wraps the Web handler from app.ts in node:http and serves dist/public from disk.
 // Storage is S3 when S3_BUCKET is set, otherwise files under DATA_DIR. The database is Postgres at DATABASE_URL.
-// OAUTH_* variables add OAuth sign-in (see oauth.ts).
+// OAUTH_* variables add OAuth sign-in (see oauth.ts). RETENTION_* variables turn on automatic cleanup (see retention.ts).
 
 import http from "node:http";
 import fs from "node:fs";
@@ -12,8 +12,10 @@ import { withSchema, type Db } from "./db.ts";
 import { FsStorage } from "./fs-storage.ts";
 import { oauthConfigFromEnv, type OAuthConfig } from "./oauth.ts";
 import { PgDb } from "./pg.ts";
+import { applyRetention, retentionFromEnv, type RetentionPolicy } from "./retention.ts";
 import { S3Storage, s3ConfigFromEnv } from "./s3.ts";
 import type { ObjectStorage } from "./storage.ts";
+import { SessionStore } from "./store.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const PUBLIC = path.join(ROOT, "dist/public");
@@ -43,6 +45,43 @@ export interface ServerOptions {
   setupToken?: string;
   /** Defaults to the OAUTH_* environment variables; null turns OAuth off. */
   oauth?: OAuthConfig | null;
+  /** Defaults to the RETENTION_* environment variables; null turns automatic cleanup off. */
+  retention?: RetentionPolicy | null;
+}
+
+/** How often automatic cleanup runs, and how many sessions one pass deletes before checking again. */
+const RETENTION_EVERY = 60 * 60_000;
+const RETENTION_BATCH = 200;
+
+/** Runs the cleanup now and then every hour. A failed pass is logged and the next one tries again. */
+function scheduleRetention(store: SessionStore, policy: RetentionPolicy): () => void {
+  let running = false;
+  const run = async () => {
+    if (running) return;
+    running = true;
+    let total = 0;
+    try {
+      for (;;) {
+        const r = await applyRetention(store, policy, Date.now(), RETENTION_BATCH);
+        total += r.removed;
+        // Stop when nothing is left, or when nothing could be removed (the next hour retries).
+        if (!r.more || !r.removed) break;
+      }
+      if (total) console.log("retention: removed " + total + " session" + (total === 1 ? "" : "s"));
+    } catch (err) {
+      console.error("retention: cleanup failed:", err);
+    } finally {
+      running = false;
+    }
+  };
+  const first = setTimeout(run, 5_000);
+  const timer = setInterval(run, RETENTION_EVERY);
+  first.unref();
+  timer.unref();
+  return () => {
+    clearTimeout(first);
+    clearInterval(timer);
+  };
 }
 
 async function serveFile(rel: string): Promise<Response> {
@@ -81,12 +120,14 @@ export function startServer(opts: ServerOptions = {}): http.Server {
   const host = opts.host ?? (process.env.HOST || "127.0.0.1");
   const storage = opts.storage || defaultStorage(opts.dataDir);
   const db = withSchema(opts.db || defaultDb());
+  const retention = opts.retention !== undefined ? opts.retention : retentionFromEnv(process.env);
   const handle = createApp({
     storage,
     db,
     asset: (p) => serveFile(p),
     setupToken: opts.setupToken ?? (process.env.SETUP_TOKEN || undefined),
     oauth: opts.oauth !== undefined ? opts.oauth : oauthConfigFromEnv(process.env),
+    retention,
   });
 
   const server = http.createServer(async (req, res) => {
@@ -112,6 +153,10 @@ export function startServer(opts: ServerOptions = {}): http.Server {
       res.end();
     }
   });
+  if (retention) {
+    const stop = scheduleRetention(new SessionStore(storage, db), retention);
+    server.on("close", stop);
+  }
   server.listen(port, host, () => {
     const addr = server.address();
     const actual = addr && typeof addr === "object" ? addr.port : port;

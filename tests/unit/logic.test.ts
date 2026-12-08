@@ -5,6 +5,7 @@ import type { ReplayEvent } from "../../src/shared/protocol.ts";
 import { rewritePseudo, transformCss } from "../../src/player/css.ts";
 import { Timeline } from "../../src/player/timeline.ts";
 import { Transport } from "../../src/recorder/transport.ts";
+import { cutoffs, retentionFromEnv } from "../../src/server/retention.ts";
 import { gunzip } from "../../src/server/store.ts";
 
 const meta = (ts: number, url = "https://shop.test/a"): ReplayEvent => ({ k: "meta", ts, url, title: "", w: 1280, h: 800, ua: "UA", view: "v" + ts });
@@ -177,4 +178,56 @@ test("transport: hiding the page resends the batch in flight once as it is, and 
     { seq: maxSeq + 1, events: 1, keepalive: false, flush: false },
   ]);
   assert.equal(sent.filter((x) => x.seq === 0).length, 2);
+});
+
+test("retention policy from the environment", () => {
+  assert.equal(retentionFromEnv({}), null);
+  assert.equal(retentionFromEnv({ RETENTION_INACTIVE_DAYS: "", RETENTION_MAX_AGE_DAYS: "" }), null);
+  assert.deepEqual(retentionFromEnv({ RETENTION_INACTIVE_DAYS: "30" }), { inactiveDays: 30 });
+  assert.deepEqual(retentionFromEnv({ RETENTION_INACTIVE_DAYS: " 7 ", RETENTION_MAX_AGE_DAYS: "0.5" }), { inactiveDays: 7, maxAgeDays: 0.5 });
+  for (const bad of ["0", "-1", "30d", "1e3", "99999"]) assert.throws(() => retentionFromEnv({ RETENTION_MAX_AGE_DAYS: bad }), /RETENTION_MAX_AGE_DAYS/, bad);
+  assert.deepEqual(cutoffs({ inactiveDays: 1, maxAgeDays: 2 }, 10 * 86_400_000), { endedBefore: 9 * 86_400_000, startedBefore: 8 * 86_400_000 });
+  assert.deepEqual(cutoffs({}, 1000), {});
+});
+
+const touch = (ts: number, p: [number, number, number][]): ReplayEvent => ({ k: "touch", ts, p });
+const PHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Mobile/15E148";
+
+test("touch track: fingers interpolate, lift, and replace the cursor", () => {
+  const tl = new Timeline([
+    meta(0), touch(100, [[0, 10, 10]]), touch(140, [[0, 50, 10], [1, 200, 200]]), touch(180, [[0, 90, 10], [1, 160, 200]]), touch(200, []),
+    click(200, 90, 10), move(5000, 300, 300),
+  ]);
+  assert.equal(tl.hasTouch, true);
+  assert.deepEqual(tl.touchesAt(50), []);
+  assert.deepEqual(tl.touchesAt(120), [{ id: 0, x: 30, y: 10 }], "a finger moves toward its next sample");
+  assert.deepEqual(tl.touchesAt(160), [{ id: 0, x: 70, y: 10 }, { id: 1, x: 180, y: 200 }], "two fingers, as in a pinch");
+  assert.deepEqual(tl.touchesAt(300), [], "all fingers lifted");
+  assert.deepEqual(tl.lastTouchAt(300), { x: 90, y: 10 });
+  // A tap's click does not move the cursor; only the later mouse move does.
+  assert.equal(tl.cursorAt(300), null);
+  assert.deepEqual(tl.cursorAt(5000), { x: 300, y: 300 });
+  assert.deepEqual(tl.lastInputAt(300), { touch: 200, cursor: -1 });
+  assert.deepEqual(tl.lastInputAt(6000), { touch: 200, cursor: 5000 });
+  const paths = tl.touchPaths(100, 180, 40);
+  assert.deepEqual([...paths.keys()], [0, 1]);
+  assert.equal(paths.get(0)!.length, 3);
+  // Malformed points are dropped rather than breaking playback.
+  const bad = new Timeline([meta(0), { k: "touch", ts: 10, p: [[0, 1, 1], [1, "x", 2], null] } as unknown as ReplayEvent]);
+  assert.deepEqual(bad.touchesAt(10), [{ id: 0, x: 1, y: 1 }]);
+});
+
+test("older phone recordings show the first finger from move samples", () => {
+  const phoneMeta: ReplayEvent = { k: "meta", ts: 0, url: "https://shop.test/", title: "", w: 390, h: 844, ua: PHONE, view: "v0" };
+  const tl = new Timeline([phoneMeta, move(100, 10, 10), move(140, 20, 10), click(1000, 50, 50)]);
+  assert.equal(tl.hasTouch, true);
+  assert.equal(tl.cursorAt(150), null, "no arrow cursor on a phone");
+  assert.deepEqual(tl.touchesAt(120), [{ id: 0, x: 15, y: 10 }]);
+  assert.deepEqual(tl.touchesAt(600), [], "the finger lifts after a pause");
+  assert.deepEqual(tl.touchesAt(1000), [{ id: 0, x: 50, y: 50 }]);
+  assert.deepEqual(tl.touchesAt(1400), []);
+  // Desktop recordings keep the cursor.
+  const desk = new Timeline([meta(0), move(100, 10, 10)]);
+  assert.equal(desk.hasTouch, false);
+  assert.deepEqual(desk.cursorAt(100), { x: 10, y: 10 });
 });

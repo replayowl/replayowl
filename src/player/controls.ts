@@ -63,7 +63,7 @@ export class Controls {
         <span class="ro-skipping-pill">Skipping inactivity</span>
         <span class="ro-spacer"></span>
         <button class="ro-toggle ro-skip" title="Skip inactivity (S)" aria-pressed="true">Skip inactivity</button>
-        <button class="ro-toggle ro-trailbtn" title="Mouse trail (T)" aria-pressed="true">Mouse trail</button>
+        <button class="ro-toggle ro-trailbtn" title="Cursor and finger trail (T)" aria-pressed="true">Trail</button>
         <button class="ro-speed" title="Playback speed (1 to 5)"></button>
         <button class="ro-btn ro-full" title="Full screen (F)" aria-label="Full screen">${ICONS.full}</button>
       </div>`;

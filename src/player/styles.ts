@@ -16,6 +16,10 @@ export const PLAYER_CSS = `
 .ro-cursor svg{display:block;transform-origin:4px 3px}
 .ro-cursor.ro-pressed svg{animation:ro-press .22s ease-out}
 @keyframes ro-press{40%{transform:scale(.8)}}
+.ro-fingers{position:absolute;inset:0;pointer-events:none;z-index:3}
+.ro-finger{position:absolute;left:0;top:0;width:34px;height:34px;margin:-17px 0 0 -17px;border-radius:50%;opacity:0;will-change:transform;
+  background:rgba(31,34,64,.28);border:2px solid rgba(255,255,255,.9);box-shadow:0 0 0 1px rgba(31,34,64,.35),0 2px 6px rgba(0,0,0,.25);transition:opacity .12s}
+.ro-finger.ro-down{opacity:1}
 .ro-ripple{position:absolute;width:34px;height:34px;margin:-17px 0 0 -17px;border-radius:50%;pointer-events:none;z-index:2;
   border:2.5px solid var(--ro-amber);background:rgba(242,169,59,.18);animation:ro-ripple .65s cubic-bezier(.2,.7,.3,1) forwards}
 .ro-ripple.ro-rage{border-color:var(--ro-red);background:rgba(229,72,77,.22);animation-duration:1.1s;width:56px;height:56px;margin:-28px 0 0 -28px}
@@ -66,7 +70,7 @@ export const PLAYER_CSS = `
 .ro-speed{min-width:48px;font-variant-numeric:tabular-nums;font-weight:600}
 .ro-player button:focus-visible{outline:2px solid var(--ro-amber);outline-offset:2px}
 @media (max-width:720px){.ro-toggle,.ro-skipping-pill{display:none}.ro-controls{padding:8px 10px}}
-@media (prefers-reduced-motion:reduce){.ro-ripple{animation-duration:.01s}.ro-cursor.ro-pressed svg{animation:none}}
+@media (prefers-reduced-motion:reduce){.ro-ripple{animation-duration:.01s}.ro-finger{transition:none}.ro-cursor.ro-pressed svg{animation:none}}
 `;
 
 let injected = false;

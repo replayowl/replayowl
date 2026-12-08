@@ -31,7 +31,7 @@ export function userIdsOf(events: ReplayEvent[]): string[] {
   return out;
 }
 
-const ACTIVITY_KINDS = new Set(["move", "click", "scroll", "input", "resize", "meta", "focus"]);
+const ACTIVITY_KINDS = new Set(["move", "touch", "click", "scroll", "input", "resize", "meta", "focus"]);
 
 export function isUserActivity(ev: ReplayEvent): boolean {
   return ACTIVITY_KINDS.has(ev.k) && !("auto" in ev && ev.auto);

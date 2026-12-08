@@ -6,6 +6,8 @@
 //   viewport state, so the browser lays out once.
 // - The cursor is interpolated from samples, scrolls glide between samples, and hover, focus and
 //   active states are emulated in the replayed document.
+// - On touch screens the fingers are drawn as circles instead of the cursor, one per finger, so taps,
+//   swipes and pinches show as they happened.
 
 import { DOCUMENT_ID, type ClickEvent, type NodeId, type ReplayEvent } from "../shared/protocol.ts";
 import { ACTIVE_ATTR, FOCUS_ATTR, FOCUS_WITHIN_ATTR, HOVER_ATTR } from "./css.ts";
@@ -66,6 +68,8 @@ export class Replayer {
   private lastFrame = 0;
   private idleRate = 0;
   private cursorEl: HTMLElement;
+  private fingerLayer: HTMLElement;
+  private fingerEls: HTMLElement[] = [];
   private trailCanvas: HTMLCanvasElement;
   private notice: HTMLElement;
   private resizeObserver: ResizeObserver;
@@ -108,7 +112,8 @@ export class Replayer {
     this.cursorEl.innerHTML =
       '<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M4.5 2.8v16.9l4.4-4.1 2.9 6.6 3-1.3-2.9-6.5h6z" fill="#1f2240" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg>';
     this.notice = div("ro-notice");
-    this.viewport.append(this.canvas, this.trailCanvas, this.cursorEl, this.notice);
+    this.fingerLayer = div("ro-fingers");
+    this.viewport.append(this.canvas, this.trailCanvas, this.fingerLayer, this.cursorEl, this.notice);
     this.el.appendChild(this.viewport);
     container.appendChild(this.el);
 
@@ -426,15 +431,22 @@ export class Replayer {
   // ------------------------------------------------------------------ overlay: cursor, trail, clicks, states
 
   private renderOverlay(force: boolean) {
-    const p = this.timeline.cursorAt(this.time);
-    this.cursorPt = p;
-    if (!p) {
+    const tl = this.timeline;
+    // The cursor shows while the mouse was used last; after a touch it gives way to the fingers.
+    const last = tl.hasTouch ? tl.lastInputAt(this.time) : null;
+    const mouse = !last || last.cursor >= last.touch;
+    const cursor = mouse ? tl.cursorAt(this.time) : null;
+    if (!cursor) {
       this.cursorEl.style.opacity = "0";
     } else {
       this.cursorEl.style.opacity = "1";
-      this.cursorEl.style.transform = "translate(" + p.x * this.scale + "px," + p.y * this.scale + "px)";
+      this.cursorEl.style.transform = "translate(" + cursor.x * this.scale + "px," + cursor.y * this.scale + "px)";
     }
-    this.drawTrail();
+    if (tl.hasTouch) this.drawFingers();
+    // Mobile browsers keep :hover where the last finger touched.
+    const p = cursor || (tl.hasTouch ? tl.lastTouchAt(this.time) : null);
+    this.cursorPt = p;
+    this.drawTrail(!!cursor);
     const now = performance.now();
     if (p && (force || now - this.lastHoverAt > HOVER_INTERVAL_MS)) {
       const moved = Math.abs(p.x - this.lastHoverPt.x) + Math.abs(p.y - this.lastHoverPt.y) > 1;
@@ -447,13 +459,29 @@ export class Replayer {
     }
   }
 
-  private drawTrail() {
+  /** One circle per finger down, reusing elements between frames. */
+  private drawFingers() {
+    const fingers = this.timeline.touchesAt(this.time);
+    while (this.fingerEls.length < fingers.length) this.fingerEls.push(this.fingerLayer.appendChild(div("ro-finger")));
+    this.fingerEls.forEach((el, i) => {
+      const f = fingers[i];
+      el.classList.toggle("ro-down", !!f);
+      if (f) el.style.transform = "translate(" + f.x * this.scale + "px," + f.y * this.scale + "px)";
+    });
+  }
+
+  private drawTrail(cursor: boolean) {
     const c = this.trailCanvas;
     const ctx = c.getContext("2d");
     if (!ctx) return;
     ctx.clearRect(0, 0, c.width, c.height);
     if (!this.trail) return;
-    const pts = this.timeline.cursorPath(this.time - TRAIL_MS, this.time);
+    const from = this.time - TRAIL_MS;
+    if (cursor) this.strokeTrail(ctx, this.timeline.cursorPath(from, this.time));
+    if (this.timeline.hasTouch) for (const pts of this.timeline.touchPaths(from, this.time).values()) this.strokeTrail(ctx, pts);
+  }
+
+  private strokeTrail(ctx: CanvasRenderingContext2D, pts: { x: number; y: number; t: number }[]) {
     if (pts.length < 2) return;
     const k = this.scale * (window.devicePixelRatio || 1);
     ctx.lineCap = "round";

@@ -1,8 +1,8 @@
 // Precomputed views over a session: page segments, the cursor track, scroll chains, markers and
 // activity density. Everything is computed once so playback and seeking stay cheap.
 
-import { findIdleRanges, findRageClicks, isUserActivity, type Range } from "../shared/analyze.ts";
-import type { MetaEvent, ReplayEvent, SnapshotEvent } from "../shared/protocol.ts";
+import { deviceOf, findIdleRanges, findRageClicks, isUserActivity, type Range } from "../shared/analyze.ts";
+import type { MetaEvent, ReplayEvent, SnapshotEvent, TouchPoint } from "../shared/protocol.ts";
 
 export interface Segment {
   index: number;
@@ -29,6 +29,14 @@ export interface Marker {
 const REST_GAP_MS = 250;
 /** Time a resting cursor takes to travel to its next sample. */
 const TRAVEL_MS = 140;
+/** Recordings from before touch events: how long a finger shows after its last sample. */
+const LEGACY_TOUCH_HOLD_MS = 300;
+
+export interface Finger {
+  id: number;
+  x: number;
+  y: number;
+}
 
 export class Timeline {
   readonly events: ReplayEvent[];
@@ -46,6 +54,9 @@ export class Timeline {
   private cursorT: number[] = [];
   private cursorX: number[] = [];
   private cursorY: number[] = [];
+  /** Touch track: times and the fingers down from then on (empty when all lifted). */
+  private touchT: number[] = [];
+  private touchP: TouchPoint[][] = [];
 
   constructor(events: ReplayEvent[]) {
     this.events = events.map((e, i) => ({ e, i })).sort((a, b) => a.e.ts - b.e.ts || a.i - b.i).map((x) => x.e);
@@ -75,15 +86,36 @@ export class Timeline {
     });
   }
 
+  /**
+   * Touch sessions show fingers instead of a cursor. Recorders since touch events send `touch`, and then
+   * only real mouse moves feed the cursor (clicks are taps). Older recordings from phones and tablets
+   * sent the first finger as `move`, so there every move and click becomes a finger that shows briefly.
+   */
   private buildTracks() {
+    const hasTouch = this.events.some((e) => e.k === "touch");
+    const meta = this.segments[0] && this.segments[0].meta;
+    const legacyTouch = !hasTouch && !!meta && deviceOf(meta.ua) !== "desktop";
     const lastScroll = new Map<string, number>();
     let seg = -1;
     this.events.forEach((e, i) => {
+      const t = this.times[i];
       if (e.k === "meta") {
         seg++;
         lastScroll.clear();
-      } else if (e.k === "move" || e.k === "click") {
-        this.cursorT.push(this.times[i]);
+      } else if (e.k === "touch") {
+        this.touchT.push(t);
+        this.touchP.push(Array.isArray(e.p) ? e.p.filter(validPoint) : []);
+      } else if (legacyTouch && (e.k === "move" || e.k === "click")) {
+        const n = this.touchT.length;
+        // Lift the finger between samples that are far apart.
+        if (n && this.touchP[n - 1].length && t - this.touchT[n - 1] > LEGACY_TOUCH_HOLD_MS) {
+          this.touchT.push(this.touchT[n - 1] + LEGACY_TOUCH_HOLD_MS);
+          this.touchP.push([]);
+        }
+        this.touchT.push(t);
+        this.touchP.push([[0, e.x, e.y]]);
+      } else if (e.k === "move" || (e.k === "click" && !hasTouch)) {
+        this.cursorT.push(t);
         this.cursorX.push(e.x);
         this.cursorY.push(e.y);
       } else if (e.k === "scroll") {
@@ -93,6 +125,77 @@ export class Timeline {
         lastScroll.set(key, i);
       }
     });
+    const n = this.touchT.length;
+    if (legacyTouch && n && this.touchP[n - 1].length) {
+      this.touchT.push(this.touchT[n - 1] + LEGACY_TOUCH_HOLD_MS);
+      this.touchP.push([]);
+    }
+  }
+
+  /** True when the session has fingers to show. */
+  get hasTouch(): boolean {
+    return this.touchT.length > 0;
+  }
+
+  /** Index of the last sample at or before t in a sorted track, or -1. */
+  private static lastAt(T: number[], t: number): number {
+    let lo = 0;
+    let hi = T.length - 1;
+    if (!T.length || t < T[0]) return -1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (T[mid] <= t) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  }
+
+  /**
+   * The fingers down at time t, each moved linearly toward its next sample when that one follows soon.
+   * Empty when no finger is down.
+   */
+  touchesAt(t: number): Finger[] {
+    const i = Timeline.lastAt(this.touchT, t);
+    if (i < 0) return [];
+    const cur = this.touchP[i];
+    const j = i + 1;
+    const next = j < this.touchT.length && this.touchT[j] - this.touchT[i] <= REST_GAP_MS ? this.touchP[j] : null;
+    const u = next ? (t - this.touchT[i]) / (this.touchT[j] - this.touchT[i] || 1) : 0;
+    return cur.map(([id, x, y]) => {
+      const to = next && next.find((q) => q[0] === id);
+      return to ? { id, x: x + (to[1] - x) * u, y: y + (to[2] - y) * u } : { id, x, y };
+    });
+  }
+
+  /** Where the last finger touched at or before t, down or lifted; mobile browsers keep :hover there. */
+  lastTouchAt(t: number): { x: number; y: number } | null {
+    for (let i = Timeline.lastAt(this.touchT, t); i >= 0; i--) {
+      const p = this.touchP[i];
+      if (p.length) return { x: p[0][1], y: p[0][2] };
+    }
+    return null;
+  }
+
+  /** Time of the last touch sample and of the last cursor sample at or before t (-1 for none). */
+  lastInputAt(t: number): { touch: number; cursor: number } {
+    const ti = Timeline.lastAt(this.touchT, t);
+    const ci = Timeline.lastAt(this.cursorT, t);
+    return { touch: ti < 0 ? -1 : this.touchT[ti], cursor: ci < 0 ? -1 : this.cursorT[ci] };
+  }
+
+  /** Finger positions between two times, per finger, for drawing trails. */
+  touchPaths(from: number, to: number, step = 16): Map<number, { x: number; y: number; t: number }[]> {
+    const out = new Map<number, { x: number; y: number; t: number }[]>();
+    const add = (t: number) => {
+      for (const f of this.touchesAt(t)) {
+        let list = out.get(f.id);
+        if (!list) out.set(f.id, (list = []));
+        list.push({ x: f.x, y: f.y, t });
+      }
+    };
+    for (let t = Math.max(from, 0); t < to; t += step) add(t);
+    add(to);
+    return out;
   }
 
   private buildMarkers() {
@@ -171,15 +274,8 @@ export class Timeline {
   /** Smoothed cursor position at time t, or null before the first sample. */
   cursorAt(t: number): { x: number; y: number } | null {
     const T = this.cursorT;
-    if (!T.length || t < T[0]) return null;
-    let lo = 0;
-    let hi = T.length - 1;
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >> 1;
-      if (T[mid] <= t) lo = mid;
-      else hi = mid - 1;
-    }
-    const i = lo;
+    const i = Timeline.lastAt(T, t);
+    if (i < 0) return null;
     const X = this.cursorX;
     const Y = this.cursorY;
     if (i >= T.length - 1) return { x: X[i], y: Y[i] };
@@ -226,6 +322,9 @@ export class Timeline {
     return out;
   }
 }
+
+const validPoint = (p: unknown): p is TouchPoint =>
+  Array.isArray(p) && p.length === 3 && p.every((v) => typeof v === "number" && Number.isFinite(v));
 
 function catmull(p0: number, p1: number, p2: number, p3: number, u: number): number {
   const u2 = u * u;

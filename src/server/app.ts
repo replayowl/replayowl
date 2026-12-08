@@ -9,6 +9,7 @@ import {
 import type { Db } from "./db.ts";
 import { OAuthClient, isAllowed, newFlow, type OAuthConfig } from "./oauth.ts";
 import { SearchError, parseSearch, type SessionQuery } from "./search.ts";
+import { applyRetention, clean, cutoffs, isEmpty, parseDays, type RetentionPolicy } from "./retention.ts";
 import type { ObjectStorage } from "./storage.ts";
 import { ID_RE, SessionStore, gunzip } from "./store.ts";
 
@@ -35,6 +36,8 @@ export interface AppOptions {
   oauth?: OAuthConfig | null;
   /** Used for the OAuth token and userinfo requests; tests pass a stub. */
   fetch?: typeof fetch;
+  /** Automatic cleanup the host runs on a schedule (see retention.ts), shown in the dashboard's cleanup dialog. */
+  retention?: RetentionPolicy | null;
 }
 
 export interface RequestContext {
@@ -267,7 +270,7 @@ export function createApp(opts: AppOptions) {
 
   async function sessionsApi(req: Request, url: URL): Promise<Response> {
     if (!(await isAuthed(req))) throw new HttpError(401, "Sign in to view sessions.");
-    return sessionsRequest(req, url, url.pathname.slice("/api/sessions".length), sessions);
+    return sessionsRequest(req, url, url.pathname.slice("/api/sessions".length), sessions, { retention: opts.retention ?? null });
   }
 
   async function page(req: Request, file: string, needsAuth: boolean): Promise<Response> {
@@ -344,8 +347,47 @@ export async function ingestRequest(req: Request, store: SessionStore, opts: Ing
 }
 
 export interface SessionsRequestOptions {
-  /** False refuses DELETE with 403, for people who may only watch. */
+  /** False refuses DELETE and cleanup with 403, for people who may only watch. */
   canDelete?: boolean;
+  /**
+   * The automatic cleanup policy, reported by GET /cleanup so the dashboard can show it. Null means
+   * automatic cleanup is off; leave it out when the host manages retention in a way of its own.
+   */
+  retention?: RetentionPolicy | null;
+}
+
+/** Sessions removed by one POST /cleanup; the dashboard repeats the call while more are left. */
+const CLEANUP_BATCH = 50;
+
+function cleanupPolicy(input: { inactiveDays?: unknown; maxAgeDays?: unknown }): RetentionPolicy {
+  let policy: RetentionPolicy;
+  try {
+    policy = clean({ inactiveDays: parseDays(input.inactiveDays, "inactiveDays"), maxAgeDays: parseDays(input.maxAgeDays, "maxAgeDays") });
+  } catch (err) {
+    throw new HttpError(400, (err as Error).message);
+  }
+  if (isEmpty(policy)) throw new HttpError(400, "Give inactiveDays, maxAgeDays or both.");
+  return policy;
+}
+
+/**
+ * GET /cleanup counts the sessions a policy matches (query inactiveDays and maxAgeDays) and reports the
+ * automatic policy. POST /cleanup deletes a batch of them and says whether more are left.
+ */
+async function cleanupRequest(req: Request, url: URL, store: SessionStore, opts: SessionsRequestOptions): Promise<Response> {
+  const now = Date.now();
+  if (req.method === "GET") {
+    const p = url.searchParams;
+    const automatic = opts.retention === undefined ? {} : { automatic: opts.retention && !isEmpty(opts.retention) ? clean(opts.retention) : null };
+    if (!p.has("inactiveDays") && !p.has("maxAgeDays")) return json({ ...automatic, matching: null });
+    const policy = cleanupPolicy({ inactiveDays: p.get("inactiveDays"), maxAgeDays: p.get("maxAgeDays") });
+    return json({ ...automatic, matching: await store.countExpired(cutoffs(policy, now)) });
+  }
+  if (req.method !== "POST") throw new HttpError(405, "method not allowed");
+  sameOrigin(req, url);
+  if (opts.canDelete === false) throw new HttpError(403, "You may not delete sessions in this project.");
+  const policy = cleanupPolicy(await readJson<{ inactiveDays?: unknown; maxAgeDays?: unknown }>(req));
+  return json(await applyRetention(store, policy, now, CLEANUP_BATCH));
 }
 
 /**
@@ -364,6 +406,7 @@ export async function sessionsRequest(req: Request, url: URL, rest: string, stor
     }
     return json(await store.search(query));
   }
+  if (rest === "/cleanup") return cleanupRequest(req, url, store, opts);
   if (rest === "/sites") {
     if (req.method !== "GET") throw new HttpError(405, "method not allowed");
     return json({ sites: await store.sites() });

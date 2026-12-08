@@ -58,8 +58,8 @@ test("postgres: schema DDL is skipped when every table and index exists, and a f
   const raw = PgDb.pool(fresh.url);
   try {
     assert.equal(schemaObjects(raw.dialect).length, schema(raw.dialect).length);
-    // Both attempts of the first call fail; the next call tries again instead of reusing the failure.
-    const failing = spy(raw, 2);
+    // Every attempt of the first call fails; the next call tries again instead of reusing the failure.
+    const failing = spy(raw, 4);
     const db = withSchema(failing.db);
     await assert.rejects(db.all("SELECT 1"), /connection reset/);
     await db.run("INSERT INTO settings (key, value) VALUES (?, ?)", ["a", "1"]);

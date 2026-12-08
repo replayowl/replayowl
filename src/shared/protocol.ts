@@ -111,6 +111,13 @@ export interface MetaEvent extends Base {
 export interface SnapshotEvent extends Base { k: "snapshot"; snap: Snapshot }
 export interface MutationEvent extends Base { k: "mutation"; m: MutationData }
 export interface MoveEvent extends Base { k: "move"; x: number; y: number }
+/** One finger: a small id that stays the same while the finger is down, and its viewport position. */
+export type TouchPoint = [id: number, x: number, y: number];
+/**
+ * The fingers on the screen, sent when one goes down or up and sampled while they move. An empty
+ * list means every finger has lifted. Pinches, swipes and other gestures replay from these points.
+ */
+export interface TouchPointsEvent extends Base { k: "touch"; p: TouchPoint[] }
 export interface ClickEvent extends Base { k: "click"; x: number; y: number; id: NodeId | null; label?: string }
 export interface ScrollEvent extends Base, Auto { k: "scroll"; id: NodeId; x: number; y: number }
 export interface InputEvent extends Base, Auto {
@@ -149,6 +156,7 @@ export type ReplayEvent =
   | SnapshotEvent
   | MutationEvent
   | MoveEvent
+  | TouchPointsEvent
   | ClickEvent
   | ScrollEvent
   | InputEvent

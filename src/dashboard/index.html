@@ -29,12 +29,29 @@
     </div>
   </form>
 </dialog>
+<dialog class="account-dialog" id="cleanup">
+  <form id="cleanup-form" novalidate>
+    <h2>Clean up sessions</h2>
+    <p class="lead" id="cleanup-auto"></p>
+    <label class="field"><span>No activity for more than (days)</span><input id="cleanup-inactive" type="number" min="0" step="any" inputmode="numeric" placeholder="Any"></label>
+    <label class="field"><span>Started more than (days ago)</span><input id="cleanup-age" type="number" min="0" step="any" inputmode="numeric" placeholder="Any"></label>
+    <p class="hint" id="cleanup-count" role="status">Fill in one or both. A session that matches either is deleted.</p>
+    <p class="form-error" id="cleanup-error" role="alert" hidden></p>
+    <p class="form-ok" id="cleanup-ok" role="status" hidden></p>
+    <div class="dialog-actions">
+      <button class="btn" type="button" id="cleanup-cancel">Close</button>
+      <button class="btn danger" type="submit" id="cleanup-submit" disabled>Delete sessions</button>
+    </div>
+  </form>
+</dialog>
 <main class="list-page">
   <div class="list-head">
     <div>
       <h1>Sessions</h1>
       <p id="subtitle">Recorded visits, newest first.</p>
     </div>
+    <span class="grow"></span>
+    <button class="btn" type="button" id="cleanup-btn" hidden>Clean up</button>
   </div>
   <form class="filters" id="search-form" role="search" novalidate>
     <select class="select" id="q-site" aria-label="Site" hidden>

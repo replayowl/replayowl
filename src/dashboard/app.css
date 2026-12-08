@@ -30,6 +30,9 @@ button, input, select { font: inherit; color: inherit; }
 .btn:hover { border-color: #c5c9dc; }
 .btn.primary { background: var(--amber); border-color: var(--amber); color: var(--ink); }
 .btn.primary:hover { background: #ffbd55; }
+.btn.danger { background: var(--red); border-color: var(--red); color: #fff; }
+.btn.danger:hover { background: #cf3a3f; }
+.btn[hidden] { display: none; }
 .btn.ghost-dark { background: transparent; border-color: #454a7a; color: #e7e9f6; }
 .btn.ghost-dark:hover { border-color: #6a70a8; color: #fff; }
 
@@ -181,6 +184,7 @@ kbd { display: inline-block; min-width: 22px; padding: 1px 6px; border-radius: 5
 .dialog-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 6px; }
 .form-ok { margin: 0 0 14px; padding: 8px 12px; border-radius: 8px; background: #e6f4ec; color: #1f6a43; font-size: 13px; }
 .form-ok[hidden] { display: none; }
+.hint { margin: -4px 0 14px; color: var(--ink-soft); font-size: 13px; }
 .load-more { display: flex; justify-content: center; padding: 14px; border-top: 1px solid var(--line); }
 .topbar .btn[hidden] { display: none; }
 @media (max-width: 640px) {

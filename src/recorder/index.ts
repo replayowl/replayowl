@@ -3,7 +3,7 @@
 // or call ReplayOwl.start({ endpoint }) yourself.
 
 import { validUserId } from "../shared/analyze.ts";
-import { DOCUMENT_ID, type ReplayEvent } from "../shared/protocol.ts";
+import { DOCUMENT_ID, type ReplayEvent, type TouchPoint } from "../shared/protocol.ts";
 import { installCssHooks, readAdopted } from "./css.ts";
 import { Mirror } from "./mirror.ts";
 import { Privacy, type PrivacyOptions } from "./privacy.ts";
@@ -23,6 +23,9 @@ export interface RecorderOptions extends Partial<PrivacyOptions> {
 
 const MOVE_SAMPLE_MS = 40;
 const SCROLL_SAMPLE_MS = 60;
+/** Browsers follow a tap with emulated mouse events; mouse moves this soon after a touch are those, not a mouse. */
+const TOUCH_MOUSE_GUARD_MS = 1000;
+const MAX_TOUCHES = 10;
 /** Scrolls, inputs and focus changes this long after the last user input are attributed to page script (covers momentum scrolling). */
 const USER_INPUT_WINDOW_MS = 3000;
 const SID_KEY = "ro_sid";
@@ -111,6 +114,7 @@ export class Recorder {
   private shadowRoots = new Set<ShadowRoot>();
   private touchedAt = 0;
   private inputAt = 0;
+  private fingerAt = 0;
   readonly sid: string;
   readonly view = randomId();
   private running = false;
@@ -301,24 +305,70 @@ export class Recorder {
     patch(HTMLSelectElement.prototype, "selectedIndex");
   }
 
+  /**
+   * Every finger on the screen: sent at once when one goes down or up, sampled like the mouse while
+   * they move. Browser touch identifiers can be large, so each finger gets a small id of its own.
+   */
+  private listenTouches() {
+    const ids = new Map<number, number>();
+    let nextId = 0;
+    let last = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const points = (list: TouchList): TouchPoint[] => {
+      const out: TouchPoint[] = [];
+      for (let i = 0; i < list.length && out.length < MAX_TOUCHES; i++) {
+        const t = list[i];
+        let id = ids.get(t.identifier);
+        if (id === undefined) ids.set(t.identifier, (id = nextId++));
+        out.push([id, Math.round(t.clientX), Math.round(t.clientY)]);
+      }
+      return out;
+    };
+    let latest: TouchList | null = null;
+    const send = () => {
+      if (timer) clearTimeout(timer);
+      timer = null;
+      last = Date.now();
+      if (!latest) return;
+      const p = points(latest);
+      latest = null;
+      this.emit({ k: "touch", p });
+    };
+    const now = (e: TouchEvent) => {
+      this.fingerAt = Date.now();
+      latest = e.touches;
+      send();
+      // Forget lifted fingers so a new touch gets a new id.
+      const down = new Set<number>();
+      for (let i = 0; i < e.touches.length; i++) down.add(e.touches[i].identifier);
+      for (const k of ids.keys()) if (!down.has(k)) ids.delete(k);
+      this.touch();
+    };
+    this.on(document, "touchstart", now);
+    this.on(document, "touchend", now);
+    this.on(document, "touchcancel", now);
+    this.on(document, "touchmove", (e: TouchEvent) => {
+      this.fingerAt = Date.now();
+      latest = e.touches;
+      const wait = last + MOVE_SAMPLE_MS - Date.now();
+      if (wait <= 0) send();
+      else if (!timer) timer = setTimeout(send, wait);
+      this.touch();
+    });
+    this.cleanups.push(() => timer && clearTimeout(timer));
+  }
+
   private listen() {
     const input = () => (this.inputAt = Date.now());
     for (const type of ["pointerdown", "mousedown", "mousemove", "touchstart", "touchmove", "wheel", "keydown"]) this.on(document, type, input);
 
     const move = sampler(MOVE_SAMPLE_MS, (x: number, y: number) => this.emit({ k: "move", x, y }));
     this.on(document, "mousemove", (e: MouseEvent) => {
+      if (Date.now() - this.fingerAt < TOUCH_MOUSE_GUARD_MS) return;
       move(Math.round(e.clientX), Math.round(e.clientY));
       this.touch();
     });
-    this.on(document, "touchmove", (e: TouchEvent) => {
-      const t = e.touches[0];
-      if (t) move(Math.round(t.clientX), Math.round(t.clientY));
-      this.touch();
-    });
-    this.on(document, "touchstart", (e: TouchEvent) => {
-      const t = e.touches[0];
-      if (t) this.emit({ k: "move", x: Math.round(t.clientX), y: Math.round(t.clientY) });
-    });
+    this.listenTouches();
 
     this.on(document, "click", (e: MouseEvent) => {
       const target = this.inputTarget(e);

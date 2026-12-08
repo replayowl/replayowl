@@ -7,6 +7,7 @@ import { createApp, errorResponse, ingestRequest, sessionsRequest } from "../../
 import { withSchema } from "../../src/server/db.ts";
 import { FsStorage } from "../../src/server/fs-storage.ts";
 import { PgDb } from "../../src/server/pg.ts";
+import { applyRetention, cutoffs } from "../../src/server/retention.ts";
 import type { SessionQuery } from "../../src/server/search.ts";
 import { SessionStore, gzip } from "../../src/server/store.ts";
 import type { IngestBatch, ReplayEvent } from "../../src/shared/protocol.ts";
@@ -181,6 +182,60 @@ test("session store on postgres", async (t) => {
         assert.equal(await store.summary("sessionG7"), null);
       } finally {
         fs.rmSync(otherDir, { recursive: true, force: true });
+      }
+    });
+
+    await t.test("retention deletes by last activity or start, and the cleanup endpoint drives it", async () => {
+      const dirR = fs.mkdtempSync(path.join(os.tmpdir(), "ro-store-"));
+      try {
+        const r = new SessionStore(new FsStorage(dirR), withSchema(db), "project-retention");
+        const now = Date.now();
+        const day = 86_400_000;
+        const session = async (sid: string, startDaysAgo: number, endDaysAgo: number) => {
+          const view = "view" + sid.slice(-5);
+          await r.ingest(batch(sid, view, 0, [meta(now - startDaysAgo * day, "https://ret.test/" + sid, view)]));
+          await r.ingest(batch(sid, view, 1, [click(now - endDaysAgo * day, 1)]));
+        };
+        await session("retOld0001", 100, 95); // idle for 95 days
+        await session("retLong002", 400, 1); // started long ago, still active
+        await session("retNew0003", 2, 1);
+        const ids = async () => (await r.search({ limit: 30 })).sessions.map((s) => s.id).sort();
+        assert.equal(await r.countExpired(cutoffs({ inactiveDays: 30 }, now)), 1);
+        assert.equal(await r.countExpired(cutoffs({ maxAgeDays: 365 }, now)), 1);
+        assert.equal(await r.countExpired(cutoffs({ inactiveDays: 30, maxAgeDays: 365 }, now)), 2);
+        assert.equal(await r.countExpired({}), 0);
+        // The default project is untouched by another project's retention.
+        const before = (await store.search({ limit: 30 })).sessions.length;
+
+        const call = async (fn: () => Promise<Response>) => fn().catch((err) => errorResponse(err));
+        const base = "http://x/api/sessions/cleanup";
+        const get = (q: string, opts = {}) => call(() => sessionsRequest(new Request(base + q), new URL(base + q), "/cleanup", r, opts));
+        const post = (body: unknown, opts = {}, headers: Record<string, string> = {}) => {
+          const req = new Request(base, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
+          return call(() => sessionsRequest(req, new URL(base), "/cleanup", r, opts));
+        };
+        assert.deepEqual(await (await get("", { retention: { inactiveDays: 30 } })).json(), { automatic: { inactiveDays: 30 }, matching: null });
+        assert.deepEqual(await (await get("", { retention: null })).json(), { automatic: null, matching: null });
+        assert.deepEqual(await (await get("")).json(), { matching: null }, "a host with retention of its own reports none");
+        assert.equal((await (await get("?inactiveDays=30&maxAgeDays=365")).json()).matching, 2);
+        for (const q of ["?inactiveDays=0", "?inactiveDays=-3", "?maxAgeDays=abc", "?inactiveDays="]) assert.equal((await get(q)).status, 400, q);
+        assert.equal((await post({})).status, 400);
+        assert.equal((await post({ inactiveDays: 30 }, { canDelete: false })).status, 403);
+        assert.equal((await post({ inactiveDays: 30 }, {}, { Origin: "http://evil.test" })).status, 403);
+        assert.equal(await r.countExpired(cutoffs({ inactiveDays: 30 }, now)), 1, "refused calls delete nothing");
+
+        assert.deepEqual(await (await post({ inactiveDays: 30 })).json(), { removed: 1, more: false });
+        assert.deepEqual(await ids(), ["retLong002", "retNew0003"]);
+        assert.deepEqual(await r.parts("retOld0001"), []);
+        // Batches: two matches with a limit of one leave more for the next call.
+        await session("retOld0004", 50, 40);
+        assert.deepEqual(await applyRetention(r, { inactiveDays: 30, maxAgeDays: 365 }, now, 1), { removed: 1, more: true });
+        assert.deepEqual(await applyRetention(r, { inactiveDays: 30, maxAgeDays: 365 }, now, 1), { removed: 1, more: false });
+        assert.deepEqual(await ids(), ["retNew0003"]);
+        assert.deepEqual(await applyRetention(r, {}, now, 10), { removed: 0, more: false });
+        assert.equal((await store.search({ limit: 30 })).sessions.length, before);
+      } finally {
+        fs.rmSync(dirR, { recursive: true, force: true });
       }
     });
 

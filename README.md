@@ -16,7 +16,7 @@ DATABASE_URL=postgres://replayowl:replayowl@127.0.0.1:15432/replayowl npm start 
 
 The first visit to http://127.0.0.1:8790/ asks you to set the admin password; sign in with it from then on. Add the recorder script shown in the empty session list to a site (see [Recording your own site](#recording-your-own-site)), browse it, then go back to the dashboard to see the session list and replay it. For development, `npm run dev` also builds the demo shop from `tests/demo` (the pages the end-to-end tests record) and serves it at `/demo/`.
 
-The tables are created automatically on the first request. Recordings are stored as files (`DATA_DIR`, default `./data`); when `S3_BUCKET` and related variables are set, S3 is used instead. Other environment variables: `DATABASE_URL` (required), `PORT` (default 8790), `HOST` (default 127.0.0.1), `SETUP_TOKEN`, and the `OAUTH_*` variables described under [OAuth sign-in](#oauth-sign-in).
+The tables are created automatically on the first request. Recordings are stored as files (`DATA_DIR`, default `./data`); when `S3_BUCKET` and related variables are set, S3 is used instead. Other environment variables: `DATABASE_URL` (required), `PORT` (default 8790), `HOST` (default 127.0.0.1), `SETUP_TOKEN`, the `OAUTH_*` variables described under [OAuth sign-in](#oauth-sign-in), and the `RETENTION_*` variables described under [Data retention](#data-retention).
 
 ## Docker
 
@@ -170,6 +170,7 @@ Deploy the collector on a public domain: Chrome's Local Network Access blocks pu
 ## Replay experience
 
 - **Cursor**: the recorder samples every 40 ms and the player interpolates with Catmull-Rom curves, so movement follows smooth curves instead of straight segments. After a pause the cursor stays put and glides to the next sample only in the last 140 ms, avoiding fake slow drifting. An optional amber trail shows the last 0.6 seconds of movement.
+- **Touch**: on phones and tablets the replay shows each finger as a circle instead of the cursor, so taps, swipes and multi-finger gestures such as pinches look as they did; finger movement is interpolated between samples and the trail follows every finger. Recordings made before touch events were captured show the first finger, taken from its movement samples. A device used with both touch and a mouse shows whichever was used last.
 - **Scrolling**: interpolated between samples, so scrolling is continuous. Images and fonts load asynchronously in the replay document and an early `scrollTo` can get clamped; the player keeps correcting until the scroll position matches the recorded value.
 - **Hover, focus, active**: `:hover`, `:focus`, `:focus-visible`, `:focus-within` and `:active` in the replay document are rewritten into attribute selectors (same specificity) driven by the replay cursor. Pure CSS dropdown menus and button hover effects are reproduced.
 - **Flicker-free seeking**: two iframes are double-buffered. Seeking backwards or switching pages rebuilds in the hidden one and swaps when done. A seek applies only DOM changes and the final scroll, focus and viewport state, so the browser lays out once; on a 5,700-node Wikipedia page a seek takes about 3 to 7 ms.
@@ -177,7 +178,7 @@ Deploy the collector on a public domain: Chrome's Local Network Access blocks pu
 - **Timeline**: a waveform of user activity density along the bottom; clicks (amber), rage clicks (red dots), inputs (purple dots), errors (red diamonds) and page changes (purple lines) are marked; hovering shows the time and event description; dragging previews instantly, with pointer moves coalesced into one seek per frame.
 - **Sidebar**: the activity list (pages opened, what was clicked, what was typed, rage clicks) highlights and follows playback, and clicking an entry jumps to it; the console panel lists errors and warnings with stack traces; the details panel lists the device, viewport and every page visited.
 - **Multi-page sessions**: page loads in the same tab within 30 minutes are merged into one session, and the address bar shows the page being replayed and its page number.
-- **Shortcuts**: space plays and pauses, left and right arrows jump 5 seconds (15 with Shift), `,` `.` go to the previous and next event, `1` to `5` set 0.5x to 8x speed, `S` toggles idle skipping, `T` the trail, `F` fullscreen.
+- **Shortcuts**: space plays and pauses, left and right arrows jump 5 seconds (15 with Shift), `,` `.` go to the previous and next event, `1` to `5` set 0.5x to 8x speed, `S` toggles idle skipping, `T` the cursor and finger trail, `F` fullscreen.
 
 ## What gets recorded
 
@@ -185,7 +186,7 @@ Deploy the collector on a public domain: Chrome's Local Network Access blocks pu
 - **Styles**: rules from same-origin (or CORS-enabled) `<link>` stylesheets are inlined into the snapshot, so replay does not depend on the original site still serving the same CSS; `url()` values are made absolute, and sheets still loading are sent once they load. Rules CSS-in-JS writes only into the CSSOM (`<style>` elements with empty text) are read from the CSSOM; `insertRule` / `deleteRule`, constructed stylesheets and `adoptedStyleSheets` (including changes like `push` that bypass the setter) are all captured.
 - **Shadow DOM**: open shadow roots and their constructed stylesheets, including custom elements that call `attachShadow` after the snapshot.
 - **Forms**: typing, selecting and checking, plus values assigned directly by scripts (the `value` / `checked` / `selectedIndex` setters are intercepted, so autofill by form libraries is recorded too).
-- **Behavior**: mouse and touch movement, clicks (with the button or link text, privacy-filtered), window and element scrolling, viewport size, focus, tab visibility, media play and pause, and console errors.
+- **Behavior**: mouse movement, every finger on a touch screen (when it goes down or up and every 40 ms while it moves; the mouse events browsers emulate after a tap are ignored), clicks (with the button or link text, privacy-filtered), window and element scrolling, viewport size, focus, tab visibility, media play and pause, and console errors.
 - **Transport**: the initial snapshot is uploaded immediately, then a batch every 4 seconds, gzipped above 2 KB, sent one at a time in order and retried with exponential backoff on failure; when the page is hidden or closed, the remaining data is sent right away with `keepalive`. A retried batch overwrites the same object, and the database deduplicates by (session, page, sequence number).
 
 ## Storage and API
@@ -210,16 +211,29 @@ Every session table also has a `project_id` column, part of each primary key; se
 
 For replay, the browser downloads the parts directly (6 in parallel, gzip decoded by the browser) and merges and sorts them locally. The server neither parses nor compresses them, so the Worker's CPU cost is close to zero.
 
-API: `POST /api/ingest`; with sign-in, `GET /api/sessions` (list and search, see below), `GET /api/sessions/sites` (recorded hosts with session counts), `GET /api/sessions/:id` (summary and part list), `GET /api/sessions/:id/parts/:name`, `DELETE /api/sessions/:id`; for authentication, `GET /api/auth/status`, `POST /api/auth/setup`, `/login`, `/logout`, `/password`, and for OAuth `GET /api/auth/oauth/start?next=<path>` and `GET /api/auth/oauth/callback`.
+API: `POST /api/ingest`; with sign-in, `GET /api/sessions` (list and search, see below), `GET /api/sessions/sites` (recorded hosts with session counts), `GET /api/sessions/:id` (summary and part list), `GET /api/sessions/:id/parts/:name`, `DELETE /api/sessions/:id`, `GET` and `POST /api/sessions/cleanup` (see [Data retention](#data-retention)); for authentication, `GET /api/auth/status`, `POST /api/auth/setup`, `/login`, `/logout`, `/password`, and for OAuth `GET /api/auth/oauth/start?next=<path>` and `GET /api/auth/oauth/callback`.
 
 The player can also be embedded on its own: `createPlayer(container, events, { speed, skipIdle, trail })` returns a `replayer` with `play`, `pause`, `seek`, `setSpeed` and `on("time" | "page" | "state" | "end")`.
+
+## Data retention
+
+Sessions are kept until you delete them. To delete old ones automatically, set one or both of these variables (on Workers in `vars` in `wrangler.jsonc`, for the Node server and Docker in the environment or `.env`):
+
+| Variable | Deletes sessions |
+| --- | --- |
+| `RETENTION_INACTIVE_DAYS` | With no activity for more than this many days (by the time of the last recorded event) |
+| `RETENTION_MAX_AGE_DAYS` | That started more than this many days ago, even if the visitor is still active |
+
+A session matching either one is deleted: its database rows and its parts in object storage. Values are days, fractions allowed (`0.5` is 12 hours); an invalid value stops the server at startup or, on Workers, fails every request with a message naming it. The Node server runs the cleanup a few seconds after start and then every hour. On Workers it runs on the cron trigger in `wrangler.jsonc` (every 15 minutes, up to 100 sessions a run, so a large backlog is worked off over several runs); without the variables the trigger does nothing.
+
+To clean up by hand, use Clean up on the session list. It shows the automatic policy, counts the sessions that match the days you enter and deletes them, 50 per request until none are left. The API behind it: `GET /api/sessions/cleanup?inactiveDays=&maxAgeDays=` returns `{ automatic, matching }`, and `POST /api/sessions/cleanup` with a JSON body `{ "inactiveDays": 30, "maxAgeDays": 365 }` deletes a batch and returns `{ removed, more }`; repeat while `more` is true.
 
 ## Projects
 
 A self-hosted Replayowl records one project, named `default`, and needs no configuration for it. The building blocks also serve a host with many projects in one database, each with its own object storage (its own bucket, or a key prefix in a shared one):
 
 - `new SessionStore(storage, db, projectId)` (`src/server/store.ts`) reads and writes one project's sessions. The storage must hold only that project, for example an `S3Storage` whose `prefix` names it.
-- `ingestRequest(req, store, { beforeStore })` and `sessionsRequest(req, url, rest, store, { canDelete })` (`src/server/app.ts`) are the collector endpoint and the session API for that store; the host decides which project a request belongs to and who may see it. `beforeStore(batch)` sees each parsed upload first and may refuse it by throwing an `HttpError` (a quota, for example). `errorResponse(err, cors)` turns what they throw into a JSON response.
+- `ingestRequest(req, store, { beforeStore })` and `sessionsRequest(req, url, rest, store, { canDelete, retention })` (`src/server/app.ts`) are the collector endpoint and the session API for that store; the host decides which project a request belongs to and who may see it. `beforeStore(batch)` sees each parsed upload first and may refuse it by throwing an `HttpError` (a quota, for example). `retention` is the automatic cleanup policy the cleanup dialog shows; leave it out when the host enforces retention its own way. `errorResponse(err, cors)` turns what they throw into a JSON response.
 - The recorder's `project` option (`data-project`) adds `?project=<key>` to the endpoint, so the host can pick the project before reading the upload.
 - The dashboard pages read an optional `<script type="application/json" id="replayowl-config">` with `base` (prefix of the pages and of `<base>/api/sessions`), `canDelete`, `snippet` (the recorder tag shown while a project is empty), and `account` (show the admin account menu). Without it they behave as described above.
 - `build({ out, demo })` from `scripts/build.ts` builds the recorder and dashboard into another directory; `demo: true` adds the test demo shop.
