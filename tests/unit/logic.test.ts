@@ -102,13 +102,15 @@ test("batch delta counts one batch and continues rage clicks from the previous t
   assert.equal(first.clicks, 2);
   assert.equal(first.events, 3);
   assert.deepEqual(first.pages.map((p) => p.url), ["https://shop.test/a"]);
-  assert.equal(first.tail.length, 2);
+  assert.equal(first.tail.clicks.length, 2);
+  assert.equal(first.tail.url, "https://shop.test/a");
   const second = batchDelta([click(1500, 6, 5), { k: "log", ts: 1600, level: "error", msg: "x" }], first.tail);
   assert.equal(second.rageClicks, 1);
   assert.equal(second.errors, 1);
   assert.equal(second.startedAt, 1500);
   assert.equal(second.endedAt, 1600);
-  assert.equal(second.tail.length, 3);
+  assert.equal(second.tail.clicks.length, 3);
+  assert.equal(second.tail.url, "https://shop.test/a");
   // A fourth click continuing the same burst is not a second rage click.
   assert.equal(batchDelta([click(1700, 6, 5)], second.tail).rageClicks, 0);
 });

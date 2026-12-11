@@ -8,10 +8,11 @@ import {
 } from "./auth.ts";
 import type { Db } from "./db.ts";
 import { OAuthClient, isAllowed, newFlow, type OAuthConfig } from "./oauth.ts";
-import { SearchError, parseSearch, type SessionQuery } from "./search.ts";
+import { SearchError, decodeCursor, parseSearch, type SessionQuery } from "./search.ts";
 import { applyRetention, clean, cutoffs, isEmpty, parseDays, type RetentionPolicy } from "./retention.ts";
 import type { ObjectStorage } from "./storage.ts";
-import { ID_RE, SessionStore, gunzip } from "./store.ts";
+import { ID_RE, SessionStore, gunzip, type IngestResult, type Issue } from "./store.ts";
+import { FINGERPRINT_RE, type IssueKind } from "../shared/analyze.ts";
 
 const MAX_BODY = 20 * 1024 * 1024;
 
@@ -38,10 +39,71 @@ export interface AppOptions {
   fetch?: typeof fetch;
   /** Automatic cleanup the host runs on a schedule (see retention.ts), shown in the dashboard's cleanup dialog. */
   retention?: RetentionPolicy | null;
+  /** Posts each new issue to this URL, see webhookFromEnv(). */
+  webhook?: WebhookConfig | null;
+  /** Public address of the dashboard for links in webhooks, when the server cannot see it (behind a proxy). */
+  publicUrl?: string;
 }
 
 export interface RequestContext {
   ip?: string;
+  /** Keeps work going after the response (Workers' ctx.waitUntil). Without it the work just runs on. */
+  waitUntil?(p: Promise<unknown>): void;
+}
+
+export interface WebhookConfig {
+  url: string;
+  /** Signs the body: X-Replayowl-Signature is "sha256=" and the hex HMAC-SHA256 of the body with this secret. */
+  secret?: string;
+}
+
+/** WEBHOOK_URL (http or https) and optional WEBHOOK_SECRET. */
+export function webhookFromEnv(env: Record<string, unknown>): WebhookConfig | null {
+  const url = typeof env.WEBHOOK_URL === "string" ? env.WEBHOOK_URL.trim() : "";
+  if (!url) return null;
+  if (!/^https?:\/\/[^/]/i.test(url)) throw new Error("WEBHOOK_URL must be an http or https address.");
+  const secret = typeof env.WEBHOOK_SECRET === "string" && env.WEBHOOK_SECRET ? env.WEBHOOK_SECRET : undefined;
+  return { url, secret };
+}
+
+/** Body of a webhook post. `replay` opens the session at the moment the issue happened (sign-in required). */
+export interface IssueWebhook {
+  type: "issue.new";
+  issue: Issue & { url: string };
+  session: { id: string; replay: string };
+}
+
+export async function signBody(secret: string, body: string): Promise<string> {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(body)));
+  return "sha256=" + Array.from(mac, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Posts new issues to the webhook, one request each, retried once after a failure. Best effort: an
+ * issue whose post fails twice is not sent again. `base` is the dashboard address the links start with.
+ */
+export async function postIssueWebhooks(hook: WebhookConfig, base: string, result: IngestResult, doFetch: typeof fetch = fetch): Promise<void> {
+  for (const i of result.newIssues) {
+    const { sessionId, ...issue } = i;
+    const payload: IssueWebhook = {
+      type: "issue.new",
+      issue: { ...issue, url: base + "/issues?fp=" + issue.fingerprint },
+      session: { id: sessionId, replay: base + "/replay?id=" + encodeURIComponent(sessionId) + "&at=" + issue.firstSeen },
+    };
+    const body = JSON.stringify(payload);
+    const headers: Record<string, string> = { "Content-Type": "application/json", "User-Agent": "Replayowl-Webhook" };
+    if (hook.secret) headers["X-Replayowl-Signature"] = await signBody(hook.secret, body);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await doFetch(hook.url, { method: "POST", headers, body, signal: AbortSignal.timeout(10_000) });
+        if (res.ok) break;
+        console.error("webhook: " + hook.url + " answered HTTP " + res.status);
+      } catch (err) {
+        console.error("webhook: " + (err as Error).message);
+      }
+    }
+  }
 }
 
 export class HttpError extends Error {
@@ -87,6 +149,7 @@ const MAX_SEQ = 999_999_999;
 /** Events the store can count: a known shape for the fields it reads, malformed ones are dropped. */
 function validEvent(e: ReplayEvent): boolean {
   if (!e || typeof e !== "object" || typeof e.k !== "string" || !Number.isSafeInteger(e.ts)) return false;
+  if (e.k === "nav") return typeof e.url === "string" && typeof e.title === "string";
   if (e.k !== "meta") return true;
   return typeof e.url === "string" && typeof e.ua === "string" && typeof e.view === "string" && typeof e.title === "string" &&
     dimension(e.w) && dimension(e.h);
@@ -273,6 +336,24 @@ export function createApp(opts: AppOptions) {
     return sessionsRequest(req, url, url.pathname.slice("/api/sessions".length), sessions, { retention: opts.retention ?? null });
   }
 
+  async function issuesApi(req: Request, url: URL): Promise<Response> {
+    if (!(await isAuthed(req))) throw new HttpError(401, "Sign in to view issues.");
+    return issuesRequest(req, url, url.pathname.slice("/api/issues".length), sessions);
+  }
+
+  async function ingest(req: Request, url: URL, ctx: RequestContext): Promise<Response> {
+    const hook = opts.webhook;
+    return ingestRequest(req, sessions, {
+      afterStore: hook
+        ? (result) => {
+          if (!result.newIssues.length) return;
+          const work = postIssueWebhooks(hook, (opts.publicUrl || url.origin).replace(/\/+$/, ""), result, opts.fetch).catch((err) => console.error("webhook:", err));
+          if (ctx.waitUntil) ctx.waitUntil(work);
+        }
+        : undefined,
+    });
+  }
+
   async function page(req: Request, file: string, needsAuth: boolean): Promise<Response> {
     if (needsAuth && !(await isAuthed(req))) {
       const url = new URL(req.url);
@@ -288,14 +369,16 @@ export function createApp(opts: AppOptions) {
     const url = new URL(req.url);
     const p = url.pathname;
     try {
-      if (p === "/api/ingest") return await ingestRequest(req, sessions);
+      if (p === "/api/ingest") return await ingest(req, url, ctx);
       if (p.startsWith("/api/auth/")) return await authApi(req, url, ctx);
       if (p === "/api/sessions" || p.startsWith("/api/sessions/")) return await sessionsApi(req, url);
+      if (p === "/api/issues" || p.startsWith("/api/issues/")) return await issuesApi(req, url);
       if (p.startsWith("/api/")) throw new HttpError(404, "not found");
       if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "method not allowed");
 
       if (p === "/" || p === "/index.html") return await page(req, "/dashboard/index.html", true);
       if (p === "/replay" || p === "/replay.html") return await page(req, "/dashboard/replay.html", true);
+      if (p === "/issues" || p === "/issues.html") return await page(req, "/dashboard/issues.html", true);
       if (p === "/login" || p === "/setup") {
         if (await isAuthed(req)) return redirect("/");
         return await page(req, "/dashboard/login.html", false);
@@ -325,6 +408,8 @@ export function sameOrigin(req: Request, url: URL) {
 export interface IngestRequestOptions {
   /** Runs after the upload is parsed and before it is stored; throw an HttpError to refuse it (quotas). */
   beforeStore?(batch: IngestBatch): Promise<void>;
+  /** Runs after the batch is stored, before the response; for notifications about new issues. Must not throw. */
+  afterStore?(result: IngestResult, batch: IngestBatch): void | Promise<void>;
 }
 
 /** The collector endpoint (OPTIONS and POST) for one project. Throws HttpError for bad uploads. */
@@ -342,7 +427,8 @@ export async function ingestRequest(req: Request, store: SessionStore, opts: Ing
   }
   const batch = parseBatch(text);
   if (opts.beforeStore) await opts.beforeStore(batch);
-  await store.ingest(batch, isGzip ? raw : undefined);
+  const result = await store.ingest(batch, isGzip ? raw : undefined);
+  if (opts.afterStore) await opts.afterStore(result, batch);
   return new Response(null, { status: 204, headers: CORS });
 }
 
@@ -434,4 +520,37 @@ export async function sessionsRequest(req: Request, url: URL, rest: string, stor
   const summary = await store.summary(sid);
   if (!summary) throw new HttpError(404, "This session does not exist or was deleted.");
   return json({ summary, parts: await store.parts(sid) });
+}
+
+const ISSUE_KINDS: readonly string[] = ["error", "rage"];
+const DAY = 86_400_000;
+
+/**
+ * Issues of one project. `rest` is the path after the issues root:
+ *   ""                       GET ?days=7&kind=error  issues seen in the last days, most sessions in that period first
+ *   "/<fingerprint>"         GET                     one issue
+ *   "/<fingerprint>/sessions" GET ?cursor=          sessions it happened in, with when and where
+ * The caller has already checked sign-in.
+ */
+export async function issuesRequest(req: Request, url: URL, rest: string, store: SessionStore, opts: { now?: number } = {}): Promise<Response> {
+  if (req.method !== "GET") throw new HttpError(405, "method not allowed");
+  const p = url.searchParams;
+  if (rest === "" || rest === "/") {
+    const days = p.has("days") ? Number(p.get("days")) : 7;
+    if (!Number.isFinite(days) || days <= 0 || days > 3650) throw new HttpError(400, "days must be a number between 0 and 3650.");
+    const kind = p.get("kind") || "";
+    if (kind && !ISSUE_KINDS.includes(kind)) throw new HttpError(400, "kind must be error or rage.");
+    const since = (opts.now ?? Date.now()) - days * DAY;
+    return json({ since, issues: await store.issues({ since, kind: (kind || undefined) as IssueKind | undefined }) });
+  }
+  const m = /^\/([^/]+)(\/sessions)?$/.exec(rest);
+  if (!m || !FINGERPRINT_RE.test(m[1])) throw new HttpError(404, "not found");
+  const issue = await store.issue(m[1]);
+  if (!issue) throw new HttpError(404, "This issue does not exist in this project.");
+  if (!m[2]) return json({ issue });
+  const raw = p.get("cursor");
+  const cursor = raw ? decodeCursor(raw) : undefined;
+  if (cursor === null) throw new HttpError(400, "cursor is not valid.");
+  const limit = Math.min(100, Math.max(1, Math.floor(Number(p.get("limit")) || 30)));
+  return json(await store.issueSessions(issue.fingerprint, { limit, cursor }));
 }

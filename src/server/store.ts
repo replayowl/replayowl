@@ -8,8 +8,8 @@
 // A store serves one project. Its object storage holds only that project (a bucket or key prefix of
 // its own); its database rows carry the project id, so many projects can share one database.
 
-import { MAX_USERS_PER_SESSION, batchDelta, deviceOf } from "../shared/analyze.ts";
-import type { ClickEvent, Device, IngestBatch, SessionSummary } from "../shared/protocol.ts";
+import { FINGERPRINT_RE, MAX_USERS_PER_SESSION, batchDelta, deviceOf, parseTail, serializeTail, type IssueKind, type IssueSignal } from "../shared/analyze.ts";
+import type { Device, IngestBatch, SessionSummary } from "../shared/protocol.ts";
 import { DEFAULT_PROJECT, type Db, type Dialect, type Param, type Statement } from "./db.ts";
 import type { RetentionCutoffs } from "./retention.ts";
 import { MAX_URL, encodeCursor, splitUrl, type SessionQuery } from "./search.ts";
@@ -95,13 +95,76 @@ ON CONFLICT (project_id, id) DO UPDATE SET
   ${["pages", "events", "clicks", "rage_clicks", "errors", "inputs"].map(add).join(",\n  ")}`;
 }
 
-function parseTail(raw: string | undefined): ClickEvent[] {
-  try {
-    const v = JSON.parse(raw || "[]");
-    return Array.isArray(v) ? v : [];
-  } catch {
-    return [];
+/** A problem seen in recorded sessions: every occurrence with the same fingerprint. */
+export interface Issue {
+  fingerprint: string;
+  kind: IssueKind;
+  title: string;
+  /** Page path of the first occurrence. */
+  path: string;
+  firstSeen: number;
+  lastSeen: number;
+  /** Sessions it happened in since it was first seen (deleting sessions does not lower it). */
+  sessions: number;
+  occurrences: number;
+}
+
+export interface IssueListItem extends Issue {
+  /** Sessions where it first happened within the period asked for. */
+  recentSessions: number;
+}
+
+/** A session an issue happened in, with when and where it first happened there. */
+export interface IssueOccurrence {
+  ts: number;
+  path: string;
+  occurrences: number;
+  session: SessionSummary;
+}
+
+/** What one stored batch changed. */
+export interface IngestResult {
+  /**
+   * Issues this batch made known for the first time. Each issue is reported by exactly one ingest, even
+   * when several upload it at once, so a host can notify about it (see the webhook in app.ts).
+   */
+  newIssues: (Issue & { sessionId: string })[];
+}
+
+/** Distinct problems one batch may add, so a page logging hundreds of different errors cannot bloat a batch. */
+export const MAX_ISSUES_PER_BATCH = 20;
+
+interface IssueRow {
+  fingerprint: string;
+  kind: string;
+  title: string;
+  path: string;
+  first_seen: number;
+  last_seen: number;
+  sessions: number | string;
+  occurrences: number | string;
+}
+
+const ISSUE_COLUMNS = "fingerprint, kind, title, path, first_seen, last_seen, sessions, occurrences";
+
+const toIssue = (r: IssueRow): Issue => ({
+  fingerprint: r.fingerprint, kind: r.kind as IssueKind, title: r.title, path: r.path, firstSeen: Number(r.first_seen), lastSeen: Number(r.last_seen),
+  sessions: Number(r.sessions), occurrences: Number(r.occurrences),
+});
+
+/** Occurrences of one batch grouped by fingerprint, in fingerprint order so concurrent batches lock issue rows in the same order. */
+function groupSignals(signals: IssueSignal[]) {
+  const map = new Map<string, { s: IssueSignal; first: IssueSignal; last: number; n: number }>();
+  for (const s of signals) {
+    const g = map.get(s.fingerprint);
+    if (!g) map.set(s.fingerprint, { s, first: s, last: s.ts, n: 1 });
+    else {
+      g.n++;
+      if (s.ts < g.first.ts) g.first = s;
+      if (s.ts > g.last) g.last = s.ts;
+    }
   }
+  return [...map.values()].sort((a, b) => (a.s.fingerprint < b.s.fingerprint ? -1 : 1)).slice(0, MAX_ISSUES_PER_BATCH);
 }
 
 export class SessionStore {
@@ -120,36 +183,46 @@ export class SessionStore {
    * stored as-is. The database step is atomic and starts with the batch's unique key, so a retried
    * or concurrent duplicate either rolls back or is skipped and never counts twice.
    */
-  async ingest(batch: IngestBatch, gz?: Uint8Array): Promise<void> {
-    if (!batch.events.length) return;
+  async ingest(batch: IngestBatch, gz?: Uint8Array): Promise<IngestResult> {
+    const result: IngestResult = { newIssues: [] };
+    if (!batch.events.length) return result;
     let firstTs = batch.events[0].ts;
     for (const e of batch.events) if (e.ts < firstTs) firstTs = e.ts;
     const part = "sessions/" + batch.sid + "/parts/" + pad13(firstTs) + "-" + batch.view + "-" + batch.seq + ".json.gz";
     await this.storage.put(part, gz || (await gzip(JSON.stringify(batch))), "application/gzip");
 
     // Batches of one page view are uploaded one at a time, so the previous one is already stored.
-    const prev = batch.seq > 0
-      ? await this.db.all<{ tail: string }>("SELECT tail FROM batches WHERE project_id = ? AND session_id = ? AND view = ? AND seq = ?", [this.project, batch.sid, batch.view, batch.seq - 1])
+    const pid = this.project;
+    const prevRows = batch.seq > 0
+      ? await this.db.all<{ tail: string }>("SELECT tail FROM batches WHERE project_id = ? AND session_id = ? AND view = ? AND seq = ?", [pid, batch.sid, batch.view, batch.seq - 1])
       : [];
-    const d = batchDelta(batch.events, parseTail(prev[0] && prev[0].tail));
+    const prev = parseTail(prevRows[0] && prevRows[0].tail);
+    // A retried batch can arrive after the next one; the page view's address then comes from its first batch.
+    if (!prev.url && batch.seq > 0 && !batch.events.some((e) => e.k === "meta")) {
+      const rows = await this.db.all<{ url: string }>("SELECT url FROM session_pages WHERE project_id = ? AND session_id = ? AND view = ?", [pid, batch.sid, batch.view]);
+      if (rows[0]) prev.url = rows[0].url;
+    }
+    const d = batchDelta(batch.events, prev);
     const pages = [...d.pages].sort((a, b) => a.ts - b.ts);
     const first = pages[0];
-    const last = pages[pages.length - 1];
+    // Single-page app navigations count as pages and can be the last one, but the entry fields come from page loads.
+    const visits = [...pages.map((p) => ({ view: p.view, ts: p.ts, url: p.url })), ...d.navs.map((n) => ({ view: batch.view + "." + n.ts, ts: n.ts, url: n.url }))]
+      .sort((a, b) => a.ts - b.ts);
+    const last = visits[visits.length - 1];
     const ua = first ? first.ua.slice(0, 1024) : "";
-    const pid = this.project;
     const statements: Statement[] = [
-      { sql: "INSERT INTO batches (project_id, session_id, view, seq, tail) VALUES (?, ?, ?, ?, ?)", params: [pid, batch.sid, batch.view, batch.seq, JSON.stringify(d.tail)] },
+      { sql: "INSERT INTO batches (project_id, session_id, view, seq, tail) VALUES (?, ?, ?, ?, ?)", params: [pid, batch.sid, batch.view, batch.seq, serializeTail(d.tail)] },
       {
         sql: upsertSession(this.db.dialect),
         params: [
           pid, batch.sid, d.startedAt, d.endedAt, d.endedAt - d.startedAt,
           first ? first.url.slice(0, MAX_URL) : "", first ? first.ts : 0, last ? last.url.slice(0, MAX_URL) : "", last ? last.ts : 0,
-          pages.length, ua, deviceOf(ua), first ? first.w : 0, first ? first.h : 0,
+          visits.length, ua, deviceOf(ua), first ? first.w : 0, first ? first.h : 0,
           d.events, d.clicks, d.rageClicks, d.errors, d.inputs,
         ],
       },
     ];
-    for (const p of pages) {
+    for (const p of visits) {
       const parts = splitUrl(p.url);
       statements.push({
         sql: "INSERT INTO session_pages (project_id, session_id, view, ts, host, path, url) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
@@ -163,13 +236,97 @@ export class SessionStore {
         params: [pid, batch.sid, uid, pid, batch.sid, MAX_USERS_PER_SESSION],
       });
     }
+    // Same lock: batches of one session run one at a time here, so the check whether the session already
+    // had the issue sees the others' rows, and the issue's session count goes up once per session.
+    const issues = groupSignals(d.issues);
+    const dl = this.db.dialect;
+    for (const { s, first: f, last: lastTs, n } of issues) {
+      statements.push({
+        sql: `INSERT INTO issues (project_id, fingerprint, kind, title, path, first_seen, last_seen, sessions, occurrences, announced)
+VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 0)
+ON CONFLICT (project_id, fingerprint) DO UPDATE SET
+  first_seen = ${dl.least("issues.first_seen", "excluded.first_seen")},
+  last_seen = ${dl.greatest("issues.last_seen", "excluded.last_seen")},
+  occurrences = issues.occurrences + excluded.occurrences,
+  sessions = issues.sessions + CASE WHEN EXISTS (SELECT 1 FROM issue_sessions WHERE project_id = ? AND fingerprint = ? AND session_id = ?) THEN 0 ELSE 1 END`,
+        params: [pid, s.fingerprint, s.kind, s.title, f.path.slice(0, MAX_URL), f.ts, lastTs, n, pid, s.fingerprint, batch.sid],
+      });
+      statements.push({
+        sql: `INSERT INTO issue_sessions (project_id, fingerprint, session_id, ts, path, occurrences) VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT (project_id, fingerprint, session_id) DO UPDATE SET
+  path = CASE WHEN excluded.ts < issue_sessions.ts THEN excluded.path ELSE issue_sessions.path END,
+  ts = ${dl.least("issue_sessions.ts", "excluded.ts")},
+  occurrences = issue_sessions.occurrences + excluded.occurrences`,
+        params: [pid, s.fingerprint, batch.sid, f.ts, f.path.slice(0, MAX_URL), n],
+      });
+    }
     try {
       await this.db.batch(statements);
     } catch (err) {
       // Another request already counted this batch.
-      if (this.db.isUniqueViolation(err)) return;
+      if (this.db.isUniqueViolation(err)) return result;
       throw err;
     }
+    if (issues.length) {
+      // Claimed with a conditional update, so only one of several concurrent ingests reports an issue as new.
+      const fps = issues.map((g) => g.s.fingerprint);
+      const rows = await this.db.all<IssueRow>(
+        `UPDATE issues SET announced = 1 WHERE project_id = ? AND announced = 0 AND fingerprint IN (${fps.map(() => "?").join(", ")}) RETURNING ${ISSUE_COLUMNS}`,
+        [pid, ...fps],
+      );
+      result.newIssues = rows.map((r) => ({ ...toIssue(r), sessionId: batch.sid }));
+    }
+    return result;
+  }
+
+  /** Issues seen since `since`, those that happened in the most sessions since then first. */
+  async issues(opts: { since: number; kind?: IssueKind; limit?: number }): Promise<IssueListItem[]> {
+    const params: Param[] = [this.project, opts.since, this.project, opts.since];
+    let kind = "";
+    if (opts.kind) {
+      kind = " AND i.kind = ?";
+      params.push(opts.kind);
+    }
+    params.push(Math.min(200, opts.limit || 100));
+    const rows = await this.db.all<IssueRow & { recent: number | string | null }>(
+      `SELECT ${ISSUE_COLUMNS.split(", ").map((c) => "i." + c).join(", ")}, COALESCE(r.n, 0) AS recent FROM issues i
+LEFT JOIN (SELECT fingerprint, COUNT(*) AS n FROM issue_sessions WHERE project_id = ? AND ts >= ? GROUP BY fingerprint) r ON r.fingerprint = i.fingerprint
+WHERE i.project_id = ? AND i.last_seen >= ?${kind}
+ORDER BY recent DESC, i.last_seen DESC, i.fingerprint LIMIT ?`,
+      params,
+    );
+    return rows.map((r) => ({ ...toIssue(r), recentSessions: Number(r.recent) || 0 }));
+  }
+
+  async issue(fingerprint: string): Promise<Issue | null> {
+    if (!FINGERPRINT_RE.test(fingerprint)) return null;
+    const rows = await this.db.all<IssueRow>(`SELECT ${ISSUE_COLUMNS} FROM issues WHERE project_id = ? AND fingerprint = ?`, [this.project, fingerprint]);
+    return rows[0] ? toIssue(rows[0]) : null;
+  }
+
+  /** Sessions an issue happened in, latest first occurrence first, paginated by a keyset cursor. */
+  async issueSessions(fingerprint: string, opts: { limit: number; cursor?: { startedAt: number; id: string } }): Promise<{ sessions: IssueOccurrence[]; next: string | null }> {
+    const params: Param[] = [this.project, fingerprint];
+    let after = "";
+    if (opts.cursor) {
+      after = " AND (o.ts < ? OR (o.ts = ? AND o.session_id < ?))";
+      params.push(opts.cursor.startedAt, opts.cursor.startedAt, opts.cursor.id);
+    }
+    params.push(opts.limit + 1);
+    const rows = await this.db.all<SessionRow & { o_ts: number; o_path: string; o_n: number | string }>(
+      `SELECT ${COLUMNS.split(", ").map((c) => "s." + c).join(", ")}, o.ts AS o_ts, o.path AS o_path, o.occurrences AS o_n
+FROM issue_sessions o JOIN sessions s ON s.project_id = o.project_id AND s.id = o.session_id
+WHERE o.project_id = ? AND o.fingerprint = ?${after}
+ORDER BY o.ts DESC, o.session_id DESC LIMIT ?`,
+      params,
+    );
+    const page = rows.slice(0, opts.limit);
+    const users = await this.userIds(page.map((r) => r.id));
+    const last = page[page.length - 1];
+    return {
+      sessions: page.map((r) => ({ ts: Number(r.o_ts), path: r.o_path, occurrences: Number(r.o_n), session: toSummary(r, users.get(r.id) || []) })),
+      next: rows.length > opts.limit && last ? encodeCursor({ startedAt: Number(last.o_ts), id: last.id }) : null,
+    };
   }
 
   async summary(sid: string): Promise<SessionSummary | null> {
@@ -187,6 +344,7 @@ export class SessionStore {
       where.push(sql);
       params.push(...values);
     };
+    if (q.issue !== undefined) add("id IN (SELECT session_id FROM issue_sessions WHERE project_id = ? AND fingerprint = ?)", this.project, q.issue);
     if (q.user !== undefined) add("id IN (SELECT session_id FROM session_users WHERE project_id = ? AND user_id = ?)", this.project, q.user);
     // A site and a page without a host of its own must match on the same page view.
     const host = q.url && q.url.host !== null ? q.url.host : q.site;
@@ -310,7 +468,7 @@ export class SessionStore {
     if (!ID_RE.test(sid)) return;
     await this.db.batch([
       { sql: "DELETE FROM sessions WHERE project_id = ? AND id = ?", params: [this.project, sid] },
-      ...["session_users", "session_pages", "batches"].map((t) => ({ sql: `DELETE FROM ${t} WHERE project_id = ? AND session_id = ?`, params: [this.project, sid] })),
+      ...["session_users", "session_pages", "batches", "issue_sessions"].map((t) => ({ sql: `DELETE FROM ${t} WHERE project_id = ? AND session_id = ?`, params: [this.project, sid] })),
     ]);
     const keys = await listAll(this.storage, "sessions/" + sid + "/");
     await pool(keys, 8, (k) => this.storage.delete(k));

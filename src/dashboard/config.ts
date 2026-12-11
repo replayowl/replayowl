@@ -33,3 +33,13 @@ export const config = read();
 export const sessionsApi = config.base + "/api/sessions";
 export const listPage = config.base + "/";
 export const replayPage = (id: string) => config.base + "/replay?id=" + encodeURIComponent(id);
+export const issuesApi = config.base + "/api/issues";
+export const issuesPage = config.base + "/issues";
+
+/** Points the Sessions and Issues links of the top bar at this dashboard. */
+export function setupNav() {
+  const s = document.getElementById("nav-sessions") as HTMLAnchorElement | null;
+  const i = document.getElementById("nav-issues") as HTMLAnchorElement | null;
+  if (s) s.href = listPage;
+  if (i) i.href = issuesPage;
+}

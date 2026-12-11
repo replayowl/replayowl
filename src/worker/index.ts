@@ -3,7 +3,7 @@
 // D1 (binding DB) or Postgres through Hyperdrive (binding HYPERDRIVE). OAUTH_* variables add OAuth sign-in.
 // RETENTION_* variables turn on automatic cleanup, run by the cron trigger in wrangler.jsonc.
 
-import { createApp } from "../server/app.ts";
+import { createApp, webhookFromEnv } from "../server/app.ts";
 import { D1Db, withSchema, type D1Database, type Db } from "../server/db.ts";
 import { oauthConfigFromEnv } from "../server/oauth.ts";
 import { PgDb } from "../server/pg.ts";
@@ -31,6 +31,10 @@ export interface Env {
   /** Optional automatic cleanup, in days; see src/server/retention.ts. */
   RETENTION_INACTIVE_DAYS?: string;
   RETENTION_MAX_AGE_DAYS?: string;
+  /** Optional webhook for new issues, see webhookFromEnv() in src/server/app.ts. */
+  WEBHOOK_URL?: string;
+  WEBHOOK_SECRET?: string;
+  PUBLIC_URL?: string;
 }
 
 /**
@@ -64,6 +68,8 @@ function getApp(env: Env) {
       setupToken: env.SETUP_TOKEN || undefined,
       oauth: oauthConfigFromEnv(env as unknown as Record<string, unknown>),
       retention: retentionFromEnv(env as unknown as Record<string, unknown>),
+      webhook: webhookFromEnv(env as unknown as Record<string, unknown>),
+      publicUrl: env.PUBLIC_URL || undefined,
     });
     appEnv = env;
   }
@@ -71,7 +77,7 @@ function getApp(env: Env) {
 }
 
 export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
+  async fetch(req: Request, env: Env, ctx?: { waitUntil(p: Promise<unknown>): void }): Promise<Response> {
     let handle: ReturnType<typeof createApp>;
     try {
       handle = getApp(env);
@@ -79,7 +85,7 @@ export default {
       // Missing configuration: say what is missing instead of the generic Workers error page.
       return new Response(JSON.stringify({ error: (err as Error).message }), { status: 500, headers: { "Content-Type": "application/json; charset=utf-8" } });
     }
-    return handle(req, { ip: req.headers.get("cf-connecting-ip") || undefined });
+    return handle(req, { ip: req.headers.get("cf-connecting-ip") || undefined, waitUntil: ctx ? (p) => ctx.waitUntil(p) : undefined });
   },
 
   /** Cron trigger: automatic cleanup when RETENTION_* is set, otherwise nothing. */

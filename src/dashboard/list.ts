@@ -1,6 +1,6 @@
 import type { SessionSummary } from "../shared/protocol.ts";
 import { api, errorText, postJson } from "./api.ts";
-import { config, listPage, replayPage, sessionsApi } from "./config.ts";
+import { config, issuesPage, listPage, replayPage, sessionsApi, setupNav } from "./config.ts";
 import { OWL_SVG, describeUA, formatDuration, h, hostOf, pathOf, relativeTime, svg } from "./util.ts";
 
 const PLAY = '<svg viewBox="0 0 16 16"><path d="M3 1.5v13L14 8z"/></svg>';
@@ -9,6 +9,7 @@ const TRASH = '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColo
 const brand = document.getElementById("brand") as HTMLAnchorElement;
 brand.prepend(svg(OWL_SVG));
 brand.href = listPage;
+setupNav();
 
 const list = document.getElementById("sessions")!;
 const form = document.getElementById("search-form") as HTMLFormElement;
@@ -60,6 +61,8 @@ const localInput = (ms: number) => new Date(ms - new Date(ms).getTimezoneOffset(
 
 function formQuery(): URLSearchParams {
   const p = new URLSearchParams();
+  // An issue filter comes from the Issues page and stays until Clear.
+  if (query.get("issue")) p.set("issue", query.get("issue")!);
   for (const [name, id] of FIELDS) {
     const v = (document.getElementById(id) as HTMLInputElement | HTMLSelectElement).value.trim();
     if (v) p.set(name, v);
@@ -147,7 +150,9 @@ void loadSites();
 function render() {
   const shown = sessions;
   const site = query.get("site");
-  document.getElementById("subtitle")!.textContent = !siteOnly(query) ? "Matching visits, newest first." : site ? "Recorded visits to " + site + ", newest first." : "Recorded visits, newest first.";
+  const sub = document.getElementById("subtitle")!;
+  sub.textContent = query.get("issue") ? "Visits with " : !siteOnly(query) ? "Matching visits, newest first." : site ? "Recorded visits to " + site + ", newest first." : "Recorded visits, newest first.";
+  if (query.get("issue")) sub.append(h("a", { href: issuesPage + "?fp=" + encodeURIComponent(query.get("issue")!) }, "this issue"), ", newest first.");
   list.innerHTML = "";
   if (!sessions.length && !query.toString()) {
     const snippet = config.snippet || '<script src="' + location.origin + '/recorder.js" data-endpoint="' + location.origin + '/api/ingest" defer></script>';

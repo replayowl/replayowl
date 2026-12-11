@@ -207,6 +207,9 @@ export class Timeline {
         case "meta":
           this.markers.push({ t, idx: i, kind: "page", label: e.title || pathOf(e.url), detail: e.url });
           break;
+        case "nav":
+          this.markers.push({ t, idx: i, kind: "page", label: pathOf(e.url), detail: e.url });
+          break;
         case "click":
           if (rage.has(e)) {
             this.rageIdx.add(i);

@@ -177,7 +177,8 @@ Deploy the collector on a public domain: Chrome's Local Network Access blocks pu
 - **Idle skipping**: stretches of 3 seconds or more without user activity are drawn hatched on the timeline and, however long, are fast-forwarded in about 1 second during playback with a "Skipping inactivity" notice. Scrolls, value changes and focus changes made by page script (carousels, auto-scrolling feeds, form scripts) with no user input in the 3 seconds before them do not count as activity.
 - **Timeline**: a waveform of user activity density along the bottom; clicks (amber), rage clicks (red dots), inputs (purple dots), errors (red diamonds) and page changes (purple lines) are marked; hovering shows the time and event description; dragging previews instantly, with pointer moves coalesced into one seek per frame.
 - **Sidebar**: the activity list (pages opened, what was clicked, what was typed, rage clicks) highlights and follows playback, and clicking an entry jumps to it; the console panel lists errors and warnings with stack traces; the details panel lists the device, viewport and every page visited.
-- **Multi-page sessions**: page loads in the same tab within 30 minutes are merged into one session, and the address bar shows the page being replayed and its page number.
+- **Multi-page sessions**: page loads in the same tab within 30 minutes are merged into one session, and the address bar shows the page being replayed and its page number. In single-page apps the address bar also follows `pushState`, back and forward, and hash changes, and each address change is listed in the activity list.
+- **Links to a moment**: `/replay?id=<session>&at=<timestamp>` opens the replay 3 seconds before that time (in milliseconds since the epoch). The Issues page and the webhook use it.
 - **Shortcuts**: space plays and pauses, left and right arrows jump 5 seconds (15 with Shift), `,` `.` go to the previous and next event, `1` to `5` set 0.5x to 8x speed, `S` toggles idle skipping, `T` the cursor and finger trail, `F` fullscreen.
 
 ## What gets recorded
@@ -186,6 +187,7 @@ Deploy the collector on a public domain: Chrome's Local Network Access blocks pu
 - **Styles**: rules from same-origin (or CORS-enabled) `<link>` stylesheets are inlined into the snapshot, so replay does not depend on the original site still serving the same CSS; `url()` values are made absolute, and sheets still loading are sent once they load. Rules CSS-in-JS writes only into the CSSOM (`<style>` elements with empty text) are read from the CSSOM; `insertRule` / `deleteRule`, constructed stylesheets and `adoptedStyleSheets` (including changes like `push` that bypass the setter) are all captured.
 - **Shadow DOM**: open shadow roots and their constructed stylesheets, including custom elements that call `attachShadow` after the snapshot.
 - **Forms**: typing, selecting and checking, plus values assigned directly by scripts (the `value` / `checked` / `selectedIndex` setters are intercepted, so autofill by form libraries is recorded too).
+- **Navigation**: page loads, and in single-page apps every address change without a page load (`history.pushState` and `replaceState`, back and forward, hash changes), with the new URL and the document title.
 - **Behavior**: mouse movement, every finger on a touch screen (when it goes down or up and every 40 ms while it moves; the mouse events browsers emulate after a tap are ignored), clicks (with the button or link text, privacy-filtered), window and element scrolling, viewport size, focus, tab visibility, media play and pause, and console errors.
 - **Transport**: the initial snapshot is uploaded immediately, then a batch every 4 seconds, gzipped above 2 KB, sent one at a time in order and retried with exponential backoff on failure; when the page is hidden or closed, the remaining data is sent right away with `keepalive`. A retried batch overwrites the same object, and the database deduplicates by (session, page, sequence number).
 
@@ -205,13 +207,15 @@ The database (the same schema on D1 and Postgres) holds everything else:
 | `session_pages` | One row per page view: session, timestamp, host, path and full URL |
 | `session_users` | The user IDs of each session |
 | `batches` | One row per uploaded batch, used to skip retried batches and to detect rage clicks that span two batches |
+| `issues` | One row per issue (see [Issues](#issues)): kind, title, first page, first and last time seen, sessions and occurrences |
+| `issue_sessions` | One row per issue and session it happened in, with the time and page of its first occurrence there |
 | `settings` | The admin password hash (when a password is set) and cookie signing secret (the `admin` row) |
 
 Every session table also has a `project_id` column, part of each primary key; see [Projects](#projects).
 
 For replay, the browser downloads the parts directly (6 in parallel, gzip decoded by the browser) and merges and sorts them locally. The server neither parses nor compresses them, so the Worker's CPU cost is close to zero.
 
-API: `POST /api/ingest`; with sign-in, `GET /api/sessions` (list and search, see below), `GET /api/sessions/sites` (recorded hosts with session counts), `GET /api/sessions/:id` (summary and part list), `GET /api/sessions/:id/parts/:name`, `DELETE /api/sessions/:id`, `GET` and `POST /api/sessions/cleanup` (see [Data retention](#data-retention)); for authentication, `GET /api/auth/status`, `POST /api/auth/setup`, `/login`, `/logout`, `/password`, and for OAuth `GET /api/auth/oauth/start?next=<path>` and `GET /api/auth/oauth/callback`.
+API: `POST /api/ingest`; with sign-in, `GET /api/sessions` (list and search, see below), `GET /api/sessions/sites` (recorded hosts with session counts), `GET /api/sessions/:id` (summary and part list), `GET /api/sessions/:id/parts/:name`, `DELETE /api/sessions/:id`, `GET` and `POST /api/sessions/cleanup` (see [Data retention](#data-retention)), `GET /api/issues`, `/api/issues/:fingerprint` and `/api/issues/:fingerprint/sessions` (see [Issues](#issues)); for authentication, `GET /api/auth/status`, `POST /api/auth/setup`, `/login`, `/logout`, `/password`, and for OAuth `GET /api/auth/oauth/start?next=<path>` and `GET /api/auth/oauth/callback`.
 
 The player can also be embedded on its own: `createPlayer(container, events, { speed, skipIdle, trail })` returns a `replayer` with `play`, `pause`, `seek`, `setSpeed` and `on("time" | "page" | "state" | "end")`.
 
@@ -254,6 +258,7 @@ The package exports these as `replayowl/server/store.ts`, `replayowl/server/app.
 | `minDuration`, `maxDuration` | Duration in seconds |
 | `minPages` | Minimum page views |
 | `errors=1`, `rage=1` | Sessions with errors, sessions with rage clicks |
+| `issue` | Sessions in which an issue happened, by its fingerprint (see [Issues](#issues)) |
 | `device` | `desktop`, `mobile` or `tablet` |
 | `cursor` | Opaque keyset cursor returned as `next` by the previous page |
 | `limit` | Page size, default 30, maximum 100 |
@@ -261,6 +266,33 @@ The package exports these as `replayowl/server/store.ts`, `replayowl/server/app.
 The response is `{ sessions, next }`; each session includes `userIds` and `device`. No total count is returned. Invalid values (a non-numeric duration, an unknown device or mode, a malformed cursor) return 400 with a message. The dashboard exposes the same filters and keeps them in the query string, so a search can be bookmarked or shared.
 
 URL matching looks at every page view of a session, not only the first, and a session matches once however many of its pages match. An input starting with `/` matches the path on any host. An input names a host only when it has a scheme (`https://shop.com/checkout`), starts with `//` (`//shop.com/checkout`) or has a dot in its first segment (`shop.com/checkout`); it then matches host and path. Anything else is a path, so `localhost:3000/x` without a scheme is the path `/localhost:3000/x`. A bare word such as `checkout` means `/checkout` in `prefix` and `exact` mode, and in `contains` mode matches anywhere in the path. The query string and fragment in the input are ignored, and an input containing a backslash is rejected. `prefix` and `exact` use the path indexes. `contains` matches a substring of the path and scans page views, so it is slower on large data and, on D1, billed by rows read.
+
+## Issues
+
+While storing each upload, the server groups problems across sessions into issues, so the same bug seen by 40 visitors is one row with a count instead of 40 sessions to open:
+
+- **Errors**: `console.error`, uncaught errors and unhandled promise rejections. Two errors are the same issue when their messages match after numbers, ids, hex hashes and query strings are taken out ("Item 17 not found" and "Item 42 not found" group together) and the first stack frame names the same file and function. Build hashes in file names are ignored, so a deploy does not split an issue.
+- **Rage clicks**: three or more quick clicks in one spot. Two bursts are the same issue when they happen on the same page path on an element with the same text.
+
+The Issues page (`/issues`, linked from the top bar) lists the issues of the last 24 hours, 7, 30 or 90 days, those that happened in the most sessions in that period first, with the all-time session count, when each was last seen and whether it is new. Opening one lists the sessions it happened in, newest first, each linking to the replay 3 seconds before it happened; "Open in session list" shows the same sessions with the usual search filters. Page paths leave out the query string and keep hash routes (`/app/#/cart`).
+
+The API, with sign-in: `GET /api/issues?days=7&kind=error` returns `{ since, issues }`, each with `fingerprint`, `kind` (`error` or `rage`), `title`, `path`, `firstSeen`, `lastSeen`, `sessions`, `occurrences` and `recentSessions` (sessions in the period); `GET /api/issues/:fingerprint` returns one; `GET /api/issues/:fingerprint/sessions?cursor=` returns `{ sessions, next }`, each with `ts` and `path` of its first occurrence in that session, `occurrences` and the session summary.
+
+Counting follows the batches: a retried upload is not counted twice, and an issue's session count goes up once per session however many page views or uploads it spans. Deleting a session removes its rows from `issue_sessions`; the issue's all-time counts stay. A batch adds at most 20 distinct issues.
+
+### Webhook for new issues
+
+Set `WEBHOOK_URL` (and optionally `WEBHOOK_SECRET`) to have the server `POST` to it the first time an issue is seen:
+
+```json
+{
+  "type": "issue.new",
+  "issue": { "fingerprint": "e_3f9c...", "kind": "error", "title": "TypeError: Cannot read properties of undefined (reading 'price')", "path": "/checkout", "firstSeen": 1765432100000, "lastSeen": 1765432100000, "sessions": 1, "occurrences": 1, "url": "https://replay.example.com/issues?fp=e_3f9c..." },
+  "session": { "id": "8f1d...", "replay": "https://replay.example.com/replay?id=8f1d...&at=1765432100000" }
+}
+```
+
+With `WEBHOOK_SECRET`, the `X-Replayowl-Signature` header is `sha256=` followed by the hex HMAC-SHA256 of the body with the secret, so the receiver can check the post came from your server. Each issue is posted once, even when several uploads find it at the same moment; a failed post is retried once and then dropped. Links start with the address the upload was sent to; behind a proxy that hides it, set `PUBLIC_URL` (for example `https://replay.example.com`). The links need sign-in to open. On Workers the post runs after the response (`waitUntil`), so uploads never wait for it.
 
 ## Tests
 
@@ -300,6 +332,7 @@ On three real websites, the replayed DOM matched the live DOM in node count and 
 
 - Images, fonts and cross-origin stylesheets without CORS still load from the original site; if the site goes down or changes, these resources go missing or change.
 - iframe contents, canvas contents and closed shadow roots are not recorded.
+- Single-page apps: a navigation counts as a page and is searchable, but the replay keeps the page's snapshot and applies changes; there is no new snapshot per navigation.
 - Seeking backwards in a long-running single-page app replays all changes since the page snapshot, which slows down when there are very many changes.
 - Counters are exact, but a rage click burst split across keepalive uploads sent at page unload may be missed, since those uploads go out in parallel. The events, markers and stats shown on the replay page are recomputed from the parts anyway.
 - Every upload is one object, so a very long session has hundreds of parts; the browser downloads them for replay (6 in parallel), so the first open takes a moment.

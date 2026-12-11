@@ -1,7 +1,7 @@
 // Dashboard search: parses query parameters and normalizes URLs, so stored page views and what people
 // type into the search box compare equal (lowercase host, percent-encoded path, no query or fragment).
 
-import { MAX_USER_ID } from "../shared/analyze.ts";
+import { FINGERPRINT_RE, MAX_USER_ID } from "../shared/analyze.ts";
 import type { Device } from "../shared/protocol.ts";
 
 export const MAX_URL = 2048;
@@ -17,6 +17,8 @@ export interface Cursor {
 }
 
 export interface SessionQuery {
+  /** Fingerprint of an issue that happened in the session. */
+  issue?: string;
   user?: string;
   /** Host (with port, if any) of a page the session visited. */
   site?: string;
@@ -96,6 +98,10 @@ export function parseSearch(params: URLSearchParams): SessionQuery {
   const user = (params.get("user") || "").trim();
   if (user.length > MAX_USER_ID) throw new SearchError("user must be at most " + MAX_USER_ID + " characters.");
   if (user) q.user = user;
+
+  const issue = (params.get("issue") || "").trim();
+  if (issue && !FINGERPRINT_RE.test(issue)) throw new SearchError("issue must be an issue fingerprint.");
+  if (issue) q.issue = issue;
 
   const site = (params.get("site") || "").trim();
   if (site) {

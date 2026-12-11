@@ -42,7 +42,7 @@ export async function build(opts: BuildOptions = {}): Promise<void> {
       target: ["es2019", "chrome80"],
     },
     {
-      entryPoints: ["list", "replay", "login"].map((n) => path.join(DASH_SRC, n + ".ts")),
+      entryPoints: ["list", "replay", "login", "issues"].map((n) => path.join(DASH_SRC, n + ".ts")),
       outdir: path.join(out, "dashboard"),
       bundle: true,
       format: "esm",

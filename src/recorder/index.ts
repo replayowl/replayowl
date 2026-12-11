@@ -195,6 +195,7 @@ export class Recorder {
     if (active && active !== document.body) this.emit({ k: "focus", id: this.mirror.idOf(active) });
 
     this.listen();
+    this.listenNavigation();
     this.patchValueSetters();
     if (this.opts.captureLogs) this.captureLogs();
     const poll = setInterval(() => css.check(), 1000);
@@ -408,6 +409,35 @@ export class Recorder {
       if (document.hidden) this.transport.flushNow();
     });
     this.on(window, "pagehide", () => this.transport.flushNow());
+  }
+
+  /** Address changes without a page load (single-page apps): history calls, back and forward, hash changes. */
+  private listenNavigation() {
+    let last = location.href;
+    const check = () => {
+      if (location.href === last) return;
+      last = location.href;
+      this.emit({ k: "nav", url: last, title: document.title });
+    };
+    for (const name of ["pushState", "replaceState"] as const) {
+      const native = history[name];
+      const wrapped = function (this: History, ...args: Parameters<History["pushState"]>) {
+        const r = native.apply(this, args);
+        try {
+          check();
+        } catch {
+          /* never break the page */
+        }
+        return r;
+      };
+      history[name] = wrapped;
+      // Another script may have wrapped it after us; then leave its wrapper in place.
+      this.cleanups.push(() => {
+        if (history[name] === wrapped) history[name] = native;
+      });
+    }
+    this.on(window, "popstate", check);
+    this.on(window, "hashchange", check);
   }
 
   private captureLogs() {

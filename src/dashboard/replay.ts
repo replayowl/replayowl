@@ -71,11 +71,17 @@ async function main() {
   const tl = r.timeline;
   (window as unknown as { replayer: typeof r }).replayer = r;
 
-  // URL bar follows the page being replayed.
+  // URL bar follows the page being replayed, and address changes inside it (single-page apps).
+  const navs = tl.events.flatMap((e, i) => (e.k === "nav" ? [{ t: tl.times[i], url: e.url }] : []));
   const showPage = () => {
     const seg = r.segment;
     if (!seg) return;
-    $("url").textContent = seg.meta.url;
+    let url = seg.meta.url;
+    for (const n of navs) {
+      if (n.t > r.time) break;
+      if (n.t >= seg.start) url = n.url;
+    }
+    if ($("url").textContent !== url) $("url").textContent = url;
     $("page-count").textContent = tl.segments.length > 1 ? "Page " + (seg.index + 1) + " of " + tl.segments.length : "";
   };
   const showDims = () => ($("dims").textContent = r.w + " × " + r.h);
@@ -85,6 +91,7 @@ async function main() {
   showDims();
   let lastDims = "";
   r.on("time", () => {
+    if (navs.length) showPage();
     const d = r.w + "x" + r.h;
     if (d !== lastDims) {
       lastDims = d;
@@ -182,6 +189,9 @@ async function main() {
   }
   details.append(dl, h("h3", {}, "Pages visited"), pages);
 
+  // ?at=<timestamp> opens the replay a few seconds before that moment (links from issues and notifications).
+  const at = Number(new URLSearchParams(location.search).get("at"));
+  if (at > 0) r.seek(Math.max(0, Math.min(tl.duration, at - tl.t0 - 3000)));
   if (new URLSearchParams(location.search).get("autoplay") !== "0") r.play();
 }
 

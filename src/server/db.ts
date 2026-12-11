@@ -98,6 +98,34 @@ const SESSION_TABLES = (t: string) => [
     )`,
 ];
 
+// Problems found while ingesting (see IssueSignal in shared/analyze.ts): one row per fingerprint, and
+// one per session it happened in, with the time of its first occurrence there. Added after projects,
+// so they never need the migration below.
+const ISSUE_TABLES = [
+  `CREATE TABLE IF NOT EXISTS issues (
+      project_id TEXT NOT NULL,
+      fingerprint TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      title TEXT NOT NULL,
+      path TEXT NOT NULL,
+      first_seen BIGINT NOT NULL,
+      last_seen BIGINT NOT NULL,
+      sessions INTEGER NOT NULL,
+      occurrences INTEGER NOT NULL,
+      announced INTEGER NOT NULL,
+      PRIMARY KEY (project_id, fingerprint)
+    )`,
+  `CREATE TABLE IF NOT EXISTS issue_sessions (
+      project_id TEXT NOT NULL,
+      fingerprint TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      ts BIGINT NOT NULL,
+      path TEXT NOT NULL,
+      occurrences INTEGER NOT NULL,
+      PRIMARY KEY (project_id, fingerprint, session_id)
+    )`,
+];
+
 export function schema(d: Dialect): string[] {
   const [sessions, pages, users, batches] = SESSION_TABLES(d.bytesText);
   return [
@@ -112,6 +140,10 @@ export function schema(d: Dialect): string[] {
     "CREATE INDEX IF NOT EXISTS session_users_project_user ON session_users (project_id, user_id, session_id)",
     batches,
     "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    ...ISSUE_TABLES,
+    "CREATE INDEX IF NOT EXISTS issues_project_last ON issues (project_id, last_seen)",
+    "CREATE INDEX IF NOT EXISTS issue_sessions_project_ts ON issue_sessions (project_id, ts)",
+    "CREATE INDEX IF NOT EXISTS issue_sessions_project_session ON issue_sessions (project_id, session_id)",
   ];
 }
 

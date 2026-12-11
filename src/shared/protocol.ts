@@ -148,6 +148,11 @@ export interface MediaEvent extends Base { k: "media"; id: NodeId; op: "play" | 
 export interface VisibilityEvent extends Base { k: "visibility"; visible: boolean }
 export interface FocusEvent extends Base, Auto { k: "focus"; id: NodeId | null }
 export interface LogEvent extends Base { k: "log"; level: "error" | "warn" | "info"; msg: string; stack?: string }
+/**
+ * The address changed without a page load: history.pushState, replaceState, back and forward inside a
+ * single-page app, or a hash change. The page itself keeps going, so no snapshot follows.
+ */
+export interface NavEvent extends Base { k: "nav"; url: string; title: string }
 /** The site named the signed-in visitor; the whole session is attributed to this id. */
 export interface IdentifyEvent extends Base { k: "identify"; uid: string }
 
@@ -167,6 +172,7 @@ export type ReplayEvent =
   | VisibilityEvent
   | FocusEvent
   | LogEvent
+  | NavEvent
   | IdentifyEvent;
 
 export type EventKind = ReplayEvent["k"];

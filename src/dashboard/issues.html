@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Issues - Replayowl</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='11.5' cy='16' r='6' fill='%23f2a93b'/%3E%3Ccircle cx='20.5' cy='16' r='6' fill='%23f2a93b'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/dashboard/app.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="/" id="brand">Replayowl</a>
+  <nav class="views" aria-label="Views"><a id="nav-sessions" href="/">Sessions</a><a id="nav-issues" href="/issues" aria-current="page">Issues</a></nav>
+  <span class="grow"></span>
+</header>
+<main class="list-page">
+  <div id="overview">
+    <div class="list-head">
+      <div>
+        <h1>Issues</h1>
+        <p>Errors and rage clicks grouped across sessions, those that hit the most sessions first.</p>
+      </div>
+      <span class="grow"></span>
+    </div>
+    <form class="filters" id="issue-form" novalidate>
+      <select class="select" id="q-days" aria-label="Period">
+        <option value="1">Last 24 hours</option>
+        <option value="7" selected>Last 7 days</option>
+        <option value="30">Last 30 days</option>
+        <option value="90">Last 90 days</option>
+      </select>
+      <select class="select" id="q-kind" aria-label="Kind">
+        <option value="">Errors and rage clicks</option>
+        <option value="error">Errors</option>
+        <option value="rage">Rage clicks</option>
+      </select>
+    </form>
+    <div class="sessions" id="issues"><div class="empty-panel">Loading issues</div></div>
+  </div>
+  <div id="detail" hidden>
+    <p class="back"><a id="back" href="">&larr; All issues</a></p>
+    <div class="issue-head">
+      <span class="tag" id="d-kind"></span>
+      <h1 id="d-title"></h1>
+      <p class="muted" id="d-path"></p>
+      <dl class="issue-stats" id="d-stats"></dl>
+      <a class="btn" id="d-list">Open in session list</a>
+    </div>
+    <h2 class="sub">Sessions it happened in</h2>
+    <div class="sessions" id="occurrences"><div class="empty-panel">Loading sessions</div></div>
+  </div>
+</main>
+<script type="module" src="/dashboard/issues.js"></script>
+</body>
+</html>

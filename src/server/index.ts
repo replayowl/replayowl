@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { createApp } from "./app.ts";
+import { createApp, webhookFromEnv, type WebhookConfig } from "./app.ts";
 import { withSchema, type Db } from "./db.ts";
 import { FsStorage } from "./fs-storage.ts";
 import { oauthConfigFromEnv, type OAuthConfig } from "./oauth.ts";
@@ -47,6 +47,8 @@ export interface ServerOptions {
   oauth?: OAuthConfig | null;
   /** Defaults to the RETENTION_* environment variables; null turns automatic cleanup off. */
   retention?: RetentionPolicy | null;
+  /** Defaults to WEBHOOK_URL and WEBHOOK_SECRET; null turns the webhook off. */
+  webhook?: WebhookConfig | null;
 }
 
 /** How often automatic cleanup runs, and how many sessions one pass deletes before checking again. */
@@ -128,6 +130,8 @@ export function startServer(opts: ServerOptions = {}): http.Server {
     setupToken: opts.setupToken ?? (process.env.SETUP_TOKEN || undefined),
     oauth: opts.oauth !== undefined ? opts.oauth : oauthConfigFromEnv(process.env),
     retention,
+    webhook: opts.webhook !== undefined ? opts.webhook : webhookFromEnv(process.env),
+    publicUrl: process.env.PUBLIC_URL || undefined,
   });
 
   const server = http.createServer(async (req, res) => {
