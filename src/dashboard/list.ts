@@ -1,6 +1,7 @@
 import type { SessionSummary } from "../shared/protocol.ts";
 import { api, errorText, postJson } from "./api.ts";
 import { config, issuesPage, listPage, replayPage, sessionsApi, setupNav } from "./config.ts";
+import { firstRecording, setupGuide, type Setup } from "./setup.ts";
 import { OWL_SVG, describeUA, formatDuration, h, hostOf, pathOf, relativeTime, svg } from "./util.ts";
 
 const PLAY = '<svg viewBox="0 0 16 16"><path d="M3 1.5v13L14 8z"/></svg>';
@@ -25,7 +26,8 @@ const TIMES: [string, string][] = [["from", "q-from"], ["to", "q-to"]];
 const PANEL = ["from", "to", "minDuration", "maxDuration", "minPages", "device", "errors", "rage"];
 
 // The site works like a project: it is remembered, survives Clear, and a visit without a query reopens it.
-const SITE_KEY = "replayowl.site";
+// Kept per dashboard: on a host with several projects, a site of one project means nothing in another.
+const SITE_KEY = "replayowl.site" + config.base;
 function storedSite(): string {
   try {
     return localStorage.getItem(SITE_KEY) || "";
@@ -55,6 +57,8 @@ let nextCursor: string | null = null;
 let pagesLoaded = 1;
 // Bumped by every request; a response is applied only if no newer request started since.
 let generation = 0;
+/** The install guide while the project is empty. It does its own checking, so the refresh below rests. */
+let setup: Setup | null = null;
 
 /** datetime-local value for a timestamp, in local time. */
 const localInput = (ms: number) => new Date(ms - new Date(ms).getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
@@ -153,19 +157,24 @@ function render() {
   const sub = document.getElementById("subtitle")!;
   sub.textContent = query.get("issue") ? "Visits with " : !siteOnly(query) ? "Matching visits, newest first." : site ? "Recorded visits to " + site + ", newest first." : "Recorded visits, newest first.";
   if (query.get("issue")) sub.append(h("a", { href: issuesPage + "?fp=" + encodeURIComponent(query.get("issue")!) }, "this issue"), ", newest first.");
-  list.innerHTML = "";
-  if (!sessions.length && !query.toString()) {
+  const empty = !sessions.length && !query.toString();
+  document.body.classList.toggle("setting-up", empty);
+  if (empty) {
+    sub.textContent = "Nothing recorded yet.";
+    if (setup) return;
     const snippet = config.snippet || '<script src="' + location.origin + '/recorder.js" data-endpoint="' + location.origin + '/api/ingest" defer></script>';
-    list.append(
-      h("div", { class: "empty" },
-        svg(OWL_SVG.replace("<svg ", '<svg width="56" height="56" ')),
-        h("h2", {}, "No sessions yet"),
-        h("p", {}, "To record your site, add the recorder script to its pages:"),
-        h("p", {}, h("code", {}, snippet)),
-      ),
-    );
+    setup = setupGuide(snippet, (first) => {
+      document.querySelector(".setup-done")?.remove();
+      list.before(firstRecording(first));
+      void load();
+      void loadSites();
+    });
+    list.replaceChildren(setup.element);
     return;
   }
+  setup?.stop();
+  setup = null;
+  list.innerHTML = "";
   list.append(
     h("div", { class: "row head" }, h("span"), h("span", {}, "Entry page"), h("span", { class: "hide-sm" }, "User"), h("span", { class: "hide-sm" }, "Started"), h("span", {}, "Duration"), h("span", { class: "hide-sm" }, "Device"), h("span", { class: "hide-sm" }, "Signals"), h("span")),
   );
@@ -247,6 +256,8 @@ async function load() {
     render();
   } catch (e) {
     if (gen !== generation) return;
+    setup?.stop();
+    setup = null;
     list.innerHTML = "";
     list.append(h("div", { class: "empty-panel" }, "Could not load sessions. " + (e as Error).message));
   }
@@ -273,7 +284,7 @@ async function loadMore(btn: HTMLButtonElement) {
 void load();
 // Sessions grow while visitors are active; refresh the first page quietly unless the user is searching or paging.
 setInterval(() => {
-  if (document.visibilityState === "visible" && siteOnly(query) && pagesLoaded === 1) void load();
+  if (document.visibilityState === "visible" && !setup && siteOnly(query) && pagesLoaded === 1) void load();
 }, 5000);
 
 // Cleanup: delete sessions by last activity or start date, with the automatic policy shown when there is one.

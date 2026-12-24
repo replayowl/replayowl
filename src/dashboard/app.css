@@ -86,6 +86,44 @@ a.row:hover .play-dot { background: var(--amber); color: var(--ink); }
 .empty p { margin: 0 auto 18px; color: var(--ink-soft); max-width: 440px; }
 .empty code { background: var(--paper); padding: 2px 6px; border-radius: 4px; font-size: 12.5px; }
 
+/* ---------- first recording ---------- */
+.setting-up .filters, .setting-up #cleanup-btn { display: none; }
+.setup { max-width: 760px; padding: 28px 28px 32px; }
+.setup h2 { margin: 0 0 20px; font-size: 20px; line-height: 1.3; }
+.setup h3 { margin: 0 0 8px; font-size: 15px; line-height: 26px; }
+.setup p { margin: 0; color: var(--ink-soft); }
+.setup-list { list-style: none; counter-reset: step; margin: 0; padding: 0; }
+.setup-list > li { counter-increment: step; position: relative; padding: 0 0 26px 42px; }
+.setup-list > li:last-child { padding-bottom: 0; }
+.setup-list > li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; background: var(--ink); color: #fff; font-size: 13px; font-weight: 600; }
+.setup-platforms { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.setup-platforms .btn[aria-pressed=true] { background: var(--amber-soft); border-color: var(--amber); }
+.setup-steps { margin: 0 0 12px; padding-left: 18px; color: var(--ink-soft); }
+.setup-steps li + li { margin-top: 4px; }
+.setup-code { margin: 0 0 10px; padding: 12px 14px; border-radius: 8px; background: var(--paper); font: 12.5px/1.6 ui-monospace, "SF Mono", Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.setup-code code { font: inherit; }
+.setup .setup-note { margin-top: 10px; }
+.setup-status { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; }
+.setup-status b, .setup-status span, .setup-done b, .setup-done span { display: block; }
+.setup-status div span { color: var(--ink-soft); }
+.setup-dot { flex: none; width: 10px; height: 10px; margin-top: 6px; border-radius: 50%; background: var(--amber); animation: setup-pulse 1.8s ease-in-out infinite; }
+@keyframes setup-pulse { 50% { opacity: .3; } }
+.setup-help { margin-top: 12px; }
+.setup-help summary { cursor: pointer; font-weight: 500; }
+.setup-help ul { margin: 10px 0 0; padding-left: 18px; color: var(--ink-soft); }
+.setup-help li + li { margin-top: 8px; }
+.setup-help b { color: var(--ink); }
+.setup-help code { padding: 1px 5px; border-radius: 4px; background: var(--paper); font-size: 12.5px; overflow-wrap: anywhere; }
+.setup-done { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 14px; padding: 14px 16px; border-radius: 10px; background: #e6f4ec; color: #1f6a43; }
+.setup-done div { min-width: 0; }
+.setup-done span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.setup-done .btn { flex: none; }
+@media (max-width: 640px) {
+  .setup { padding: 20px 16px 24px; }
+  .setup-list > li { padding-left: 36px; }
+}
+@media (prefers-reduced-motion: reduce) { .setup-dot { animation: none; } }
+
 /* ---------- issues ---------- */
 .irow, .orow { display: grid; gap: 12px; align-items: center; padding: 12px 16px; border-top: 1px solid var(--line); text-decoration: none; }
 .irow { grid-template-columns: 110px minmax(0, 3fr) 80px 80px 110px 110px; }
@@ -218,4 +256,7 @@ kbd { display: inline-block; min-width: 22px; padding: 1px 6px; border-radius: 5
 @media (max-width: 640px) {
   .topbar { gap: 8px; padding: 0 12px; }
   .topbar .btn.ghost-dark { padding: 0 10px; font-size: 13px; }
+  /* The owl alone stands for the name, so the bar fits a phone. */
+  .topbar .brand { font-size: 0; gap: 0; }
+  .project-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }

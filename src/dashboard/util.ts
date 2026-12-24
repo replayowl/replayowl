@@ -69,3 +69,17 @@ export function svg(markup: string): Element {
   t.innerHTML = markup.trim();
   return t.content.firstElementChild as Element;
 }
+
+export function copyButton(text: () => string, label = "Copy", kind = ""): HTMLButtonElement {
+  const b = h("button", { class: "btn" + (kind ? " " + kind : ""), type: "button" }, label);
+  b.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(text());
+      b.textContent = "Copied";
+    } catch {
+      b.textContent = "Select and copy it";
+    }
+    setTimeout(() => (b.textContent = label), 1600);
+  };
+  return b;
+}

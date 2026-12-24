@@ -14,7 +14,7 @@ npm install
 DATABASE_URL=postgres://replayowl:replayowl@127.0.0.1:15432/replayowl npm start   # build and serve http://127.0.0.1:8790
 ```
 
-The first visit to http://127.0.0.1:8790/ asks you to set the admin password; sign in with it from then on. Add the recorder script shown in the empty session list to a site (see [Recording your own site](#recording-your-own-site)), browse it, then go back to the dashboard to see the session list and replay it. For development, `npm run dev` also builds the demo shop from `tests/demo` (the pages the end-to-end tests record) and serves it at `/demo/`.
+The first visit to http://127.0.0.1:8790/ asks you to set the admin password; sign in with it from then on. While nothing is recorded, the session list shows how to add the recorder script to a site (see also [Recording your own site](#recording-your-own-site)) and checks for the first recording. Browse the site, then go back to the dashboard to see the session list and replay it. For development, `npm run dev` also builds the demo shop from `tests/demo` (the pages the end-to-end tests record) and serves it at `/demo/`.
 
 The tables are created automatically on the first request. Recordings are stored as files (`DATA_DIR`, default `./data`); when `S3_BUCKET` and related variables are set, S3 is used instead. Other environment variables: `DATABASE_URL` (required), `PORT` (default 8790), `HOST` (default 127.0.0.1), `SETUP_TOKEN`, the `OAUTH_*` variables described under [OAuth sign-in](#oauth-sign-in), and the `RETENTION_*` variables described under [Data retention](#data-retention).
 
